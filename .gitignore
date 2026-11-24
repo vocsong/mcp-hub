@@ -9,3 +9,4 @@ worker-configuration.d.ts
 demo/
 dist-preview/
 dist-staging/
+dist-production/

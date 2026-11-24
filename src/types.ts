@@ -17,7 +17,6 @@ export interface Env extends LoginEnv {
   AUTH_AUDIENCE?: string;
   AUTH_JWKS_URL?: string;
   INVITED_SUBJECTS?: string;
-  PRICE_VERIFIED_UNTIL?: string;
 }
 export type Identity = { tenant: string; scopes: string[]; dashboard: boolean };
 export type Speech = {
@@ -48,7 +47,10 @@ export const defaults: Policy = {
   retentionHours: 24,
 };
 export const MODEL = "mistralai/voxtral-mini-tts-2603";
+/** Micro-USD admitted per request; the live price gate keeps the worst case below it. */
 export const RESERVATION = 100_000;
+/** Largest admitted speech input, in UTF-8 bytes (speechSchema enforces it). */
+export const MAX_INPUT_BYTES = 2000;
 export class Fault extends Error {
   constructor(
     public code: string,

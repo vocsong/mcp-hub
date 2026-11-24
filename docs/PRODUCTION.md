@@ -1,0 +1,122 @@
+# Production: mcp.vocs.io
+
+The real Hub (`src/index.ts`) serves `https://mcp.vocs.io` from the Worker `vocs-mcp-preview`
+with `wrangler.production.jsonc`. It replaced the browser-only mock that the same Worker served
+before. The name stayed so the custom domain and the secrets stay attached.
+
+## What a member can do
+
+1. Sign in with Vocs Login (`/login`, product client `mcp-hub`, Google, GitHub or passkey). A
+   product session lasts 30 minutes and never outlives the 8-hour Vocs Login session it came from.
+2. Open the dashboard (`/dashboard`). Signed-out visitors to `/` or `/dashboard` are sent to
+   `/login`.
+3. Connect their own OpenRouter key, with explicit storage and transmission consent. The key is
+   stored AES-256-GCM encrypted under `KEY_ENCRYPTION_KEY`, bound to the tenant. The operator can
+   decrypt it: this is not zero-knowledge storage.
+4. Set their limits: a daily reservation budget up to $10 (default $1), approval on every request
+   (default on), and audio retention of 1–24 hours (default 24).
+5. Connect MCP clients over OAuth to `https://mcp.vocs.io/openrouter`, and revoke them on the
+   dashboard. Tools are `openrouter_models` and `openrouter_speech` (Voxtral Mini TTS,
+   `en_paul_neutral`, at most 2,000 UTF-8 bytes).
+
+An account sees and uses only what an operator granted it in `hub_login_permission`.
+
+## Authorization model
+
+- **Account permissions** are rows in `hub_login_permission` (`dashboard:manage`, `models:read`,
+  `speech:write`, `audio:read`). No HTTP endpoint writes them. Every request reads them from the
+  D1 primary.
+- **OAuth for MCP clients** uses `@cloudflare/workers-oauth-provider`. It accepts public clients
+  only, through dynamic registration or a client ID metadata document. It requires S256 PKCE and
+  an exact `resource`, and supports the `authorization_code` and `refresh_token` grants.
+  - Consent needs a live product session. A signed-out browser is sent through `/login` and back
+    to the same authorization request (the `__Host-mcp.return` cookie lasts 10 minutes).
+  - The code exchange creates a lasting **connection** (`hub_oauth_connection`) that no longer
+    depends on the browser session.
+  - Access tokens last 15 minutes. Refresh tokens rotate on every use. The library keeps the
+    previous one valid until the new one is first used, so a lost response can be retried.
+  - A connection ends 30 days after the code exchange, however often it is refreshed.
+- **D1 is the authority.** Every access-token use and every refresh rechecks four things on the
+  primary: the connection is not revoked or expired, the principal is enabled, the principal
+  still holds every scope, and the token is one the Hub recorded (`hub_oauth_credential`).
+  - Revoking on the dashboard, or with RFC 7009 using either the access or the refresh token,
+    takes effect on the next request.
+  - So do disabling the principal or removing a permission. Stale KV records cannot bring a
+    connection back.
+  - Signing out of the browser does not end connected clients. Revoke them on the dashboard.
+- **Speech:** approval is per request by default. An MCP call returns `pending` with
+  `approvalPath: "/dashboard"`, and the member approves the exact text there (matched by a
+  tenant-bound HMAC; the text is never stored).
+  - Each dispatched request reserves $0.10 against the daily budget.
+  - Uncertain outcomes keep their reservation and are never retried.
+- **Live price gate:** before reserving, the Tenant reads
+  `https://openrouter.ai/api/v1/models/mistralai/voxtral-mini-tts-2603/endpoints`.
+  - It admits nothing unless every listed endpoint charges nothing for output, and
+    `prompt × 2,000 + request` stays within the $0.10 reservation.
+  - A passing check is cached in the Tenant for an hour. Errors, redirects and unexpected data
+    fail closed with `price_review_required`.
+  - On 2026-11-24 the price was $0.000016 per input unit, a worst case of $0.032.
+  - The reservation is an admission control, not a billing cap. Members should also set a limit
+    on their OpenRouter key.
+
+## Resources
+
+| Binding | Resource | Notes |
+| --- | --- | --- |
+| `LOGIN_DB` | D1 `vocs-mcp-login` (`e83b678d-…`) | migrations `migrations/login` 0001–0004 |
+| `OAUTH_KV` | KV `vocs-mcp-oauth` (`62e5460e97774c89b98b62f5c64b7a81`) | library grant/token records |
+| `TENANTS` | Durable Object `Tenant` (SQLite, migration `v1`) | per-account key, policy, jobs, usage |
+| `AUDIO` | R2 `vocs-mcp-private-audio` | private: no r2.dev URL, no custom domain. Lifecycle `expire-audio` deletes after 2 days, behind the Tenant alarm's retention delete |
+| `LOGIN_START_LIMIT` | rate limit namespace 4201 | 10 sign-in starts per caller per minute |
+| secret `KEY_ENCRYPTION_KEY` | 32 random bytes, base64 | generated on the operator machine and piped straight to `wrangler secret put`. Never displayed or stored elsewhere. Losing it means every member reconnects their key |
+| secret `NATIVE_CATALOG_CLIENT_SECRET` | `mcp-hub-catalog` introspection secret | the issuer stores only its hash |
+
+Observability and logpush are off. `wrangler tail --format json` is the live diagnostic.
+
+## Operator tasks
+
+Run these from a `G:\mcp-hub` checkout with `npx wrangler d1 execute vocs-mcp-login --remote -c
+wrangler.production.jsonc --command "…"`. Select aggregates. Never print emails, keys or tokens.
+
+- **Grant an account** (it must have signed in once, so its principal row exists). Insert one
+  row per permission:
+  `INSERT INTO hub_login_permission(issuer, subject, permission) VALUES ('https://auth.vocs.io', '<subject>', 'models:read')`
+- **Suspend an account:** `UPDATE hub_login_principal SET disabled_at = <ms> WHERE …`. This ends
+  its sessions' use and every connection at the next request.
+- **Revoke every client of an account:**
+  `UPDATE hub_oauth_connection SET revoked_at = <ms> WHERE issuer = … AND subject = … AND revoked_at IS NULL`.
+- **Account deletion queue (Vocs Login):** delete the principal's `hub_login_permission`,
+  `hub_oauth_connection` and `hub_login_principal` rows. Its Tenant Durable Object is addressed by
+  the hash of issuer and subject.
+
+## Deploy
+
+1. `npm ci && npm run check` on the merged `main` commit.
+2. `npx wrangler deployments list --name vocs-mcp-preview` and note the current version for
+   rollback. `npx wrangler d1 time-travel info vocs-mcp-login -c wrangler.production.jsonc` and
+   note the bookmark.
+3. Apply new migrations, if any:
+   `CI=true npx wrangler d1 migrations apply vocs-mcp-login --remote -c wrangler.production.jsonc`.
+   Migrations are additive and must keep the deployed version working.
+4. `npx wrangler deploy -c wrangler.production.jsonc --message "Production: main <sha> (…). Rollback <version>."`
+5. `npm run check:production`. These are anonymous checks only.
+
+## Rollback and kill switches
+
+- **A bad release:** `npx wrangler rollback <previous version> --name vocs-mcp-preview`. That
+  covers Hub versions from the first real-Hub deploy onward.
+- **Stop paid speech at once:** set `"LIVE_PROVIDER": "disabled"` and redeploy. Speech then fails
+  with `live_provider_disabled`, and nothing else changes.
+- **Stop all client access:** set `"OAUTH_ENABLED": "false"` and redeploy. MCP clients get
+  `401`; the dashboard and catalog still work.
+- **Data:** `wrangler d1 time-travel restore vocs-mcp-login --bookmark=<bookmark>` returns the
+  database to a recorded point. Do it only together with a matching Worker version.
+- The pre-Hub browser mock (version `f955bc0b`, `src/preview-login.ts`) has no `Tenant` class. Do
+  not roll back to it unless you have confirmed Cloudflare accepts a version without the class;
+  the switches above are the supported way down.
+
+## Deploy record
+
+| Date (UTC) | Version | From | Change | Rollback |
+| --- | --- | --- | --- | --- |
+| 2026-11-24 | _pending_ | main | First real Hub: OAuth with lasting connections, live speech, dashboard; migrations 0002–0004; KV `vocs-mcp-oauth`, R2 `vocs-mcp-private-audio`, DO `Tenant`, secret `KEY_ENCRYPTION_KEY` | mock `f955bc0b`; D1 bookmark `000005c6-00000000-0000512d-21e255d1c68be6a99c07bff4f2234156` |

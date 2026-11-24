@@ -36,6 +36,7 @@ import type { Env } from "../src/types";
 import loginSchema from "../migrations/login/0001_product_sessions.sql?raw";
 import clientSchema from "../migrations/login/0002_capability_clients.sql?raw";
 import oauthSchema from "../migrations/login/0003_oauth_grants.sql?raw";
+import connectionSchema from "../migrations/login/0004_persistent_connections.sql?raw";
 const bindings = env as unknown as Env;
 const db = bindings.LOGIN_DB!;
 const cfg: StagingEnv = {
@@ -230,13 +231,14 @@ const rpc = (token: string, method = "tools/list", params?: object) =>
     }),
   });
 beforeAll(async () => {
-  for (const schema of [loginSchema, clientSchema, oauthSchema])
+  for (const schema of [loginSchema, clientSchema, oauthSchema, connectionSchema])
     for (const sql of schema.split(";").filter((s) => s.trim()))
       await db.prepare(sql).run();
 });
 beforeEach(async () => {
   for (const table of [
-    "hub_oauth_token",
+    "hub_oauth_credential",
+    "hub_oauth_connection",
     "hub_oauth_consent",
     "hub_oauth_grant",
     "hub_oauth_rate",
@@ -641,16 +643,24 @@ describe("models-only staging entry", () => {
     expect(other!.status).toBe(401);
     await waitOnExecutionContext(ctx);
     await db
-      .prepare("UPDATE hub_oauth_grant SET issuer=?,subject=?,session_hash=?")
-      .bind(
-        PRODUCTION_LOGIN.issuer,
-        "production-alice",
-        await hashLoginToken(tokenFor(PRODUCTION_LOGIN)),
-      )
+      .prepare("UPDATE hub_oauth_connection SET issuer=?,subject=?")
+      .bind(PRODUCTION_LOGIN.issuer, "production-alice")
       .run();
     expect((await rpc(token)).status).toBe(401);
   });
-  it.each(["remove grant", "disable principal", "logout"])(
+  it("keeps a connected client working after the browser signs out", async () => {
+    const token = await issue();
+    await call("/login/logout", {
+      ...post({}),
+      headers: {
+        Origin: STAGING_LOGIN.origin,
+        "Content-Type": "application/json",
+        cookie: cookieFor(STAGING_LOGIN),
+      },
+    });
+    expect((await rpc(token)).status).toBe(200);
+  });
+  it.each(["remove grant", "disable principal", "dashboard revoke"])(
     "rejects existing staging OAuth tokens after %s",
     async (change) => {
       const token = await issue();
@@ -669,15 +679,24 @@ describe("models-only staging entry", () => {
           )
           .bind(Date.now(), STAGING_LOGIN.issuer)
           .run();
-      if (change === "logout")
-        await call("/login/logout", {
-          ...post({}),
-          headers: {
-            Origin: STAGING_LOGIN.origin,
-            "Content-Type": "application/json",
-            cookie: cookieFor(STAGING_LOGIN),
-          },
+      if (change === "dashboard revoke") {
+        const list = await call("/api/oauth/grants", {
+          headers: { cookie: cookieFor(STAGING_LOGIN) },
         });
+        const [grant] = ((await list.json()) as { grants: { id: string }[] })
+          .grants;
+        expect(
+          (
+            await call("/api/oauth/grants/" + grant.id, {
+              method: "DELETE",
+              headers: {
+                Origin: STAGING_LOGIN.origin,
+                cookie: cookieFor(STAGING_LOGIN),
+              },
+            })
+          ).status,
+        ).toBe(200);
+      }
       expect((await rpc(token)).status).toBe(401);
     },
   );

@@ -38,10 +38,17 @@ against this endpoint or treated as a universal Vocs account token.
 Generic native MCP OAuth can be implemented independently, using the system
 browser, PKCE, validated state, resource and issuer binding, an expiring loopback
 callback and OS-secured token storage. This alone is not yet automatic account catalog
-sync. The current Hub grants last at most five minutes from source authentication
-and have no refresh tokens. Do not use them as a persistent desktop login.
+sync. Hub OAuth connections (15-minute access, rotating refresh, up to 30 days) authorize
+only `/openrouter`. They are not a Vocs account login and must not be replayed against
+the catalog.
 
 ## Next implementation gates
+
+Status on 2026-11-24:
+- Gates 1 and 2 are done: the `vocs-code` and `vocs-code-device` clients, and the `catalog:read` audience.
+- Gate 4 is done for Hub connections (rotating refresh with D1 revocation, [PRODUCTION.md](PRODUCTION.md#authorization-model)) and on staging for desktop sign-in.
+- Gates 3 and 6 are being delivered in Vocs Code as an explicit per-connection Connect.
+- Gate 5 and two-account live isolation remain open.
 
 1. Define a native account client at the shared identity layer, with stable
    issuer/subject, public-client PKCE, device identity and explicit account/catalog
@@ -119,41 +126,14 @@ configured. Native 401 responses point to this metadata via `WWW-Authenticate`.
 The catalog audience advertises only the pinned identity issuer and
 `catalog:read`, never OpenRouter execution scopes.
 
-## Production preview entry (`mcp.vocs.io`)
+## Production entry (`mcp.vocs.io`)
 
-The public production Worker `vocs-mcp-preview` (`src/preview-login.ts`, deployed
-with `wrangler.preview.live.jsonc`) routes the catalog only when
-`NATIVE_CATALOG_ENABLED=true`. It then serves exactly `GET /api/connections` and
-`GET /.well-known/oauth-protected-resource/api/connections` through the same
-`handleAccountCatalog` as staging. Without the flag both paths are the static mock's
-404, byte for byte apart from HSTS: every response from this production entry carries
-`Strict-Transport-Security: max-age=31536000` (this host only).
-
-- The live config also sets `APP_MODE=production` and
-  `CAPABILITY_AUTH_ENABLED=true`, because the catalog handler requires them. In
-  this entry nothing else reads either variable: login, `/health` and the static
-  mock read only `PRODUCT_LOGIN_ENABLED`, `LOGIN_DB`, `LOGIN_PROFILE` and
-  `PUBLIC_ORIGIN`. No client-token, OAuth, provider, Tenant, speech/audio or
-  dashboard route is added; every other path is still the mock.
-- `LOGIN_PROFILE` is unset, so the production realm applies: resource
-  `https://mcp.vocs.io/api/connections`, issuer `https://auth.vocs.io/api/auth`,
-  introspection client `mcp-hub-catalog`.
-- OAuth is off in this Worker (no `OAUTH_ENABLED`/`OAUTH_KV`), so OpenRouter is
-  listed with `authorization: "unavailable"` and `authorizationServer: null`.
-- Metadata fails closed with 503 until the `NATIVE_CATALOG_CLIENT_SECRET` secret is
-  provisioned. Anonymous reads are 401 with a `WWW-Authenticate` challenge pointing
-  at the metadata URL, and foreign `Origin` reads are 403.
-- An account sees a connection only with `dashboard:manage` plus a capability
-  grant such as `models:read` in `vocs-mcp-login`. That table holds no rows unless an
-  operator adds them, so a verified token alone returns 403.
-
-Deploy (operator, after review): put the `NATIVE_CATALOG_CLIENT_SECRET` secret on
-`vocs-mcp-preview`, deploy with `wrangler.preview.live.jsonc`, then run
-`npm run check:native:production`. That is an anonymous, credential-free check pinned
-to `https://mcp.vocs.io`.
-
-Rollback: remove `NATIVE_CATALOG_ENABLED` from the live config and redeploy, or
-restore the prior version `5eafc706-ea08-43fe-a060-e5710188df62`. Then
-`node scripts/check-native-production.mjs` (without `--enabled`) confirms both
-catalog paths are the mock 404 again. Rollback does not touch `LOGIN_DB` data or
-Vocs Login sessions.
+Production now runs the full Hub (`src/index.ts`, `wrangler.production.jsonc`); see
+[PRODUCTION.md](PRODUCTION.md). The catalog is served by the same `handleAccountCatalog` as
+staging, with `NATIVE_CATALOG_ENABLED=true` and the `NATIVE_CATALOG_CLIENT_SECRET` secret.
+Because OAuth is now on, the OpenRouter entry reports `authorization: "oauth_required"` with
+`authorizationServer: "https://mcp.vocs.io"`. `accountScopes` lists every Hub scope the account
+holds (`models:read`, plus `speech:write` and `audio:read` where granted), so native clients must
+accept that subset. `npm run check:production` covers the anonymous catalog boundaries with the
+rest of the production checks. The browser-mock preview entry (`src/preview-login.ts`) is
+retired from production.

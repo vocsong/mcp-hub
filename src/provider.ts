@@ -1,13 +1,57 @@
 import { boundedBody } from "./security";
-import { Fault, MODEL, type Env, type Speech } from "./types";
-export function validateLiveProvider(env: Env): void {
-  const validUntil = Date.parse(env.PRICE_VERIFIED_UNTIL || "");
-  if (
-    !Number.isFinite(validUntil) ||
-    validUntil < Date.now() ||
-    validUntil > Date.now() + 86400000
-  )
-    throw new Fault("price_review_required", 503);
+import {
+  Fault,
+  MAX_INPUT_BYTES,
+  MODEL,
+  RESERVATION,
+  type Env,
+  type Speech,
+} from "./types";
+export const PRICE_URL = `https://openrouter.ai/api/v1/models/${MODEL}/endpoints`;
+/** Live price gate: every endpoint OpenRouter lists for the model must charge nothing for
+ * output and no more than the per-request reservation for the largest admitted input
+ * (input bytes bound characters and tokens alike). Anything unreadable fails closed. */
+export async function verifyLivePrice(): Promise<void> {
+  let worst = Infinity;
+  try {
+    const response = await fetch(PRICE_URL, {
+      redirect: "manual",
+      signal: AbortSignal.timeout(5000),
+      headers: { Accept: "application/json" },
+    });
+    if (response.ok) {
+      const body = JSON.parse(
+        new TextDecoder().decode(
+          await boundedBody(
+            new Request("https://internal.invalid", {
+              method: "POST",
+              body: response.body,
+              duplex: "half",
+            } as RequestInit),
+            262_144,
+          ),
+        ),
+      ) as { data?: { id?: unknown; endpoints?: unknown } };
+      const endpoints = body.data?.endpoints;
+      if (body.data?.id === MODEL && Array.isArray(endpoints) && endpoints.length)
+        worst = Math.max(
+          ...endpoints.map((e: { pricing?: Record<string, unknown> }) => {
+            const p = e?.pricing ?? {};
+            const unit = (k: string) =>
+              p[k] === undefined ? 0 : Number(p[k] as string);
+            const prompt = unit("prompt"),
+              request = unit("request"),
+              completion = unit("completion");
+            if (![prompt, request, completion].every(Number.isFinite) || prompt < 0 || request < 0)
+              return Infinity;
+            return completion === 0 ? prompt * MAX_INPUT_BYTES + request : Infinity;
+          }),
+        );
+    } else await response.body?.cancel();
+  } catch {
+    worst = Infinity;
+  }
+  if (!(worst <= RESERVATION / 1e6)) throw new Fault("price_review_required", 503);
 }
 export async function synthesize(
   input: Speech,
@@ -41,9 +85,9 @@ export async function synthesize(
       );
     return { bytes: data, contentType: "audio/wav" };
   }
+  // The caller (Tenant.speech) has passed verifyLivePrice before reserving.
   if (env.APP_MODE !== "production" || !key)
     throw new Fault("live_provider_disabled", 503);
-  validateLiveProvider(env);
   const response = await fetch("https://openrouter.ai/api/v1/audio/speech", {
     method: "POST",
     // Workers supports manual but not error. Never forward the key on a redirect;

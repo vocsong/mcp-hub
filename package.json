@@ -19,10 +19,10 @@
     "build:preview": "wrangler deploy --dry-run --config wrangler.preview.jsonc --outdir dist-preview",
     "dev:preview": "npm run build:preview && node scripts/local-preview.mjs",
     "check:preview": "npm run build:preview && node scripts/check-preview.mjs",
-    "check:native:production": "node scripts/check-native-production.mjs --enabled",
+    "check:production": "node scripts/check-production.mjs",
     "check:login-ui": "node scripts/check-login-ui.mjs",
     "check:dashboard-ui": "node scripts/check-dashboard-ui.mjs",
-    "build:preview:live": "wrangler deploy --dry-run --config wrangler.preview.live.jsonc --outdir dist-preview",
+    "build:production": "wrangler deploy --dry-run --config wrangler.production.jsonc --outdir dist-production",
     "build:staging": "wrangler deploy --dry-run --minify --config wrangler.staging.jsonc --outdir dist-staging",
     "build:staging:live": "wrangler deploy --dry-run --minify --config wrangler.staging.live.jsonc --outdir dist-staging"
   },

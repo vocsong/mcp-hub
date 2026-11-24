@@ -1,15 +1,22 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { unseal } from "../src/security";
+import { PRICE_URL } from "../src/provider";
 import type { Env } from "../src/types";
 const bindings = env as Env;
 const fakeKey = "sk-or-v1-fixture-not-a-real-secret-00000000000000";
-const input = (text = "Private trial") => ({
+const input = (text = "Private request") => ({
   text,
   voice: "en_paul_neutral" as const,
   requestId: crypto.randomUUID(),
 });
-async function production(live = true) {
+const price = (prompt: string, completion = "0", id = "mistralai/voxtral-mini-tts-2603") =>
+  Response.json({
+    data: { id, endpoints: [{ pricing: { prompt, completion } }] },
+  });
+/** Production Tenant with its own env. `priced` skips the live price fetch for tests that
+ * are not about it; the price gate itself is exercised below with a mocked fetch. */
+async function production(live = true, priced = true) {
   const name = crypto.randomUUID(),
     stub = bindings.TENANTS.getByName(name);
   await stub.bindTenant(name);
@@ -19,13 +26,13 @@ async function production(live = true) {
       ...bindings,
       APP_MODE: "production",
       LIVE_PROVIDER: live ? "enabled" : "disabled",
-      PRICE_VERIFIED_UNTIL: new Date(Date.now() + 3600000).toISOString(),
     });
+    if (priced) Reflect.set(instance, "priceCheckedUntil", Date.now() + 3600000);
   });
   return { name, stub };
 }
 afterEach(() => vi.restoreAllMocks());
-describe("bounded production trial", () => {
+describe("production limits", () => {
   it("requires storage consent and retains only tenant-bound ciphertext", async () => {
     const { name, stub } = await production(false);
     await expect(
@@ -57,34 +64,36 @@ describe("bounded production trial", () => {
     await expect(Promise.resolve(stub.speech(name, input()))).rejects.toThrow(
       "live_provider_disabled",
     );
-    expect((await stub.status()).trialReserved).toBe(0);
+    expect((await stub.status()).reservedToday).toBe(0);
   });
-  it("forces one-hour retention, explicit approval and at most ten cents", async () => {
+  it("applies the account's own limits up to the $10 daily ceiling", async () => {
     const { stub } = await production();
     expect((await stub.status()).policy).toEqual({
-      dailyMicros: 100000,
+      dailyMicros: 1_000_000,
       approvalRequired: true,
-      retentionHours: 1,
+      retentionHours: 24,
     });
+    const open = { dailyMicros: 10_000_000, approvalRequired: false, retentionHours: 6 };
+    expect(await stub.configurePolicy(open)).toEqual(open);
+    expect((await stub.status()).policy).toEqual(open);
     for (const policy of [
-      { dailyMicros: 100001, approvalRequired: true, retentionHours: 1 },
-      { dailyMicros: 100000, approvalRequired: false, retentionHours: 1 },
-      { dailyMicros: 100000, approvalRequired: true, retentionHours: 2 },
+      { dailyMicros: 10_000_001, approvalRequired: true, retentionHours: 1 },
+      { dailyMicros: 100000, approvalRequired: true, retentionHours: 25 },
+      { dailyMicros: 100000, approvalRequired: true, retentionHours: 0 },
     ])
-      await expect(
-        Promise.resolve(stub.configurePolicy(policy)),
-      ).rejects.toThrow("trial_policy_required");
+      await expect(Promise.resolve(stub.configurePolicy(policy))).rejects.toThrow();
+    expect((await stub.status()).policy).toEqual(open);
   });
-  it("bounds UTF-8 text and requires a key before preparing", async () => {
+  it("bounds UTF-8 text at 2,000 bytes and requires a key before preparing", async () => {
     const { name, stub } = await production();
     await expect(Promise.resolve(stub.speech(name, input()))).rejects.toThrow(
       "provider_key_required",
     );
     await stub.connectKey(name, { key: fakeKey, consent: true });
     await expect(
-      Promise.resolve(stub.speech(name, input("😀".repeat(76)))),
-    ).rejects.toThrow("trial_text_too_long");
-    expect((await stub.speech(name, input("😀".repeat(75)))).status).toBe(
+      Promise.resolve(stub.speech(name, input("😀".repeat(501)))),
+    ).rejects.toThrow();
+    expect((await stub.speech(name, input("😀".repeat(500)))).status).toBe(
       "pending",
     );
   });
@@ -101,9 +110,9 @@ describe("bounded production trial", () => {
     await stub.approve(b.requestId, b);
     await stub.disconnectKey();
     expect((await stub.speech(name, b)).status).toBe("cancelled");
-    expect((await stub.status()).trialReserved).toBe(0);
+    expect((await stub.status()).reservedToday).toBe(0);
   });
-  it("a failed replacement cancels old approvals without consuming the trial", async () => {
+  it("a failed replacement cancels old approvals without reserving", async () => {
     const { name, stub } = await production();
     await stub.connectKey(name, { key: fakeKey, consent: true });
     const a = input();
@@ -122,7 +131,7 @@ describe("bounded production trial", () => {
       cfg.KEY_ENCRYPTION_KEY = saved;
     });
     expect((await stub.speech(name, a)).status).toBe("cancelled");
-    expect((await stub.status()).trialReserved).toBe(0);
+    expect((await stub.status()).reservedToday).toBe(0);
     expect((await stub.status()).keyConnected).toBe(true);
   });
   it("disconnect wins against a key encryption already in progress", async () => {
@@ -134,9 +143,14 @@ describe("bounded production trial", () => {
     });
     expect((await stub.status()).keyConnected).toBe(false);
   });
-  it("retains the one-call reservation on uncertain outcomes and forbids fresh-ID retries", async () => {
+  it("keeps the reservation on uncertain outcomes, never retries, and enforces the daily budget", async () => {
     const { name, stub } = await production();
     await stub.connectKey(name, { key: fakeKey, consent: true });
+    await stub.configurePolicy({
+      dailyMicros: 100000,
+      approvalRequired: true,
+      retentionHours: 1,
+    });
     // Mock inside DO execution context. No network or paid request occurs.
     await runInDurableObject(stub, async (instance) => {
       const outbound = vi
@@ -151,28 +165,62 @@ describe("bounded production trial", () => {
       await instance.speech(name, b);
       await instance.approve(b.requestId, b);
       await expect(instance.speech(name, b)).rejects.toThrow(
-        "trial_budget_exhausted",
+        "daily_budget_exceeded",
       );
       expect(outbound).toHaveBeenCalledTimes(1);
       outbound.mockRestore();
     });
-    expect((await stub.status()).trialReserved).toBe(100000);
+    expect((await stub.status()).reservedToday).toBe(100000);
   });
-  it("does not consume the trial for a known expired price-review gate", async () => {
-    const { name, stub } = await production();
+  it("admits nothing while the live price is unreadable or could exceed the reservation", async () => {
+    const { name, stub } = await production(true, false);
     await stub.connectKey(name, { key: fakeKey, consent: true });
-    const a = input();
-    await stub.speech(name, a);
-    await stub.approve(a.requestId, a);
     await runInDurableObject(stub, async (instance) => {
-      Reflect.get(instance, "env").PRICE_VERIFIED_UNTIL = "2020-01-01";
-      await expect(instance.speech(name, a)).rejects.toThrow(
-        "price_review_required",
-      );
+      const urls: string[] = [];
+      let quote: () => Response | Promise<Response> = () => {
+        throw new Error("offline");
+      };
+      const outbound = vi
+        .spyOn(globalThis, "fetch")
+        .mockImplementation(async (url) => {
+          urls.push(String(url));
+          return String(url) === PRICE_URL
+            ? quote()
+            : new Response("mock-audio", {
+                headers: { "Content-Type": "audio/mpeg" },
+              });
+        });
+      for (const next of [
+        () => {
+          throw new Error("offline");
+        },
+        () => new Response("nope", { status: 503 }),
+        () => price("0.0001"), // 2,000 bytes × $0.0001 = $0.20 > $0.10
+        () => price("0.000016", "0.00001"), // output is charged: unknown units
+        () => price("0.000016", "0", "another/model"),
+        () => Response.json({ data: { id: "mistralai/voxtral-mini-tts-2603", endpoints: [] } }),
+      ]) {
+        quote = next;
+        await expect(instance.speech(name, input())).rejects.toThrow(
+          "price_review_required",
+        );
+      }
+      expect((await instance.status()).jobs).toHaveLength(0);
+      expect((await instance.status()).reservedToday).toBe(0);
+      // A reviewed-range price admits the request and is reused for the next hour.
+      quote = () => price("0.000016");
+      const a = input();
+      expect((await instance.speech(name, a)).status).toBe("pending");
+      await instance.approve(a.requestId, a);
+      expect((await instance.speech(name, a)).status).toBe("complete");
+      expect(urls.filter((u) => u === PRICE_URL)).toHaveLength(7);
+      expect(urls.filter((u) => u !== PRICE_URL)).toEqual([
+        "https://openrouter.ai/api/v1/audio/speech",
+      ]);
+      outbound.mockRestore();
     });
-    expect((await stub.status()).trialReserved).toBe(0);
   });
-  it("completes a mocked approved request with private one-hour audio and no retained text", async () => {
+  it("completes a mocked approved request with private audio and no retained text", async () => {
     const { name, stub } = await production();
     await stub.connectKey(name, { key: fakeKey, consent: true });
     await runInDurableObject(stub, async (instance, state) => {
@@ -186,7 +234,7 @@ describe("bounded production trial", () => {
       await instance.approve(a.requestId, a);
       const done = await instance.speech(name, a);
       expect(done.status).toBe("complete");
-      expect(done.expires! - Date.now()).toBeLessThanOrEqual(3600000);
+      expect(done.expires! - Date.now()).toBeLessThanOrEqual(24 * 3600000);
       const rows = JSON.stringify(
         state.storage.sql.exec("SELECT * FROM kv").toArray(),
       );
@@ -195,5 +243,23 @@ describe("bounded production trial", () => {
       expect(outbound).toHaveBeenCalledTimes(1);
       outbound.mockRestore();
     });
+  });
+  it("without required approval, a prepared request runs at once within the budget", async () => {
+    const { name, stub } = await production();
+    await stub.connectKey(name, { key: fakeKey, consent: true });
+    await stub.configurePolicy({
+      dailyMicros: 1_000_000,
+      approvalRequired: false,
+      retentionHours: 1,
+    });
+    await runInDurableObject(stub, async (instance) => {
+      vi.spyOn(globalThis, "fetch").mockResolvedValue(
+        new Response("mock-audio", {
+          headers: { "Content-Type": "audio/mpeg" },
+        }),
+      );
+      expect((await instance.speech(name, input())).status).toBe("complete");
+    });
+    expect((await stub.status()).reservedToday).toBe(100000);
   });
 });

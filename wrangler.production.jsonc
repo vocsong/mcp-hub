@@ -1,0 +1,63 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // The production Hub at mcp.vocs.io (src/index.ts). The Worker keeps its original name,
+  // vocs-mcp-preview, so the mcp.vocs.io custom domain and its secrets stay attached:
+  // NATIVE_CATALOG_CLIENT_SECRET (the issuer stores only its hash) and KEY_ENCRYPTION_KEY
+  // (AES-GCM for stored provider keys and the request-fingerprint HMAC root; losing it means
+  // every account reconnects its OpenRouter key). Deploy and rollback: docs/PRODUCTION.md.
+  "name": "vocs-mcp-preview",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-08",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "vars": {
+    "APP_MODE": "production",
+    "PUBLIC_ORIGIN": "https://mcp.vocs.io",
+    "PRODUCT_LOGIN_ENABLED": "true",
+    "CAPABILITY_AUTH_ENABLED": "true",
+    "NATIVE_CATALOG_ENABLED": "true",
+    "OAUTH_ENABLED": "true",
+    "OAUTH_DCR_ENABLED": "true",
+    // Real OpenRouter speech with each account's own key, behind the live price gate,
+    // the account's daily budget and (by default) per-request approval.
+    "LIVE_PROVIDER": "enabled",
+  },
+  "d1_databases": [
+    {
+      "binding": "LOGIN_DB",
+      "database_name": "vocs-mcp-login",
+      "database_id": "e83b678d-6ae6-48e3-9eb3-a2ff8aae4094",
+      "migrations_dir": "migrations/login",
+    },
+  ],
+  "kv_namespaces": [
+    // vocs-mcp-oauth: the OAuth library's grant/token records (D1 stays the authority).
+    { "binding": "OAUTH_KV", "id": "62e5460e97774c89b98b62f5c64b7a81" },
+  ],
+  "durable_objects": {
+    "bindings": [{ "name": "TENANTS", "class_name": "Tenant" }],
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Tenant"] }],
+  // Private: no public access, no custom domain. A lifecycle rule deletes objects after
+  // two days as a backstop to the Tenant alarm, which deletes audio at its retention.
+  "r2_buckets": [
+    { "binding": "AUDIO", "bucket_name": "vocs-mcp-private-audio" },
+  ],
+  // Per-caller sign-in start budget (src/login/worker.ts start), counted at the edge; keys are
+  // hashes of the caller address and nothing is stored by the Hub. Namespace ids are account-wide:
+  // the relay uses 4101-4105, this Hub 4201.
+  "ratelimits": [
+    { "name": "LOGIN_START_LIMIT", "namespace_id": "4201", "simple": { "limit": 10, "period": 60 } },
+  ],
+  "triggers": { "crons": ["*/15 * * * *"] },
+  "observability": {
+    "enabled": false,
+    "redact_query_string": true,
+    "logs": { "enabled": false, "invocation_logs": false },
+    "traces": { "enabled": false },
+  },
+  "logpush": false,
+  "tail_consumers": [],
+  "routes": [{ "pattern": "mcp.vocs.io", "custom_domain": true }],
+}

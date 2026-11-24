@@ -1,6 +1,7 @@
 import { handleOAuth, cleanupOAuth, oauthEnabled } from "./oauth";
 import { withNoTransform } from "./no-transform";
 import { handleLogin, cleanupLogin } from "./login/worker";
+import { PRODUCTION_LOGIN } from "./login/profile";
 import {
   handleClientManagement,
   handleAccountCatalog,
@@ -14,7 +15,13 @@ import { identity, boundedBody } from "./security";
 import { Tenant, speechSchema } from "./tenant";
 import { dashboard, script } from "./dashboard";
 import { serveUiAsset, uiCss } from "./ui/assets";
-import { Fault, MODEL, type Env, type Identity } from "./types";
+import {
+  Fault,
+  MAX_INPUT_BYTES,
+  MODEL,
+  type Env,
+  type Identity,
+} from "./types";
 export { Tenant };
 const responseHeaders = {
   "Cache-Control": "no-store",
@@ -94,7 +101,7 @@ async function handleAuthenticated(
                   {
                     id: MODEL,
                     voices: ["en_paul_neutral"],
-                    maxInputBytes: env.APP_MODE === "production" ? 300 : 2000,
+                    maxInputBytes: MAX_INPUT_BYTES,
                   },
                 ],
                 demo: env.LIVE_PROVIDER !== "enabled",
@@ -285,10 +292,29 @@ const worker = {
         throw new Fault("oauth_connection_required", 403);
       const client = await handleClientManagement(req, env);
       if (client) return client;
+      const url = new URL(req.url);
+      if (url.pathname === "/health" && req.method === "GET")
+        return json({
+          service: "vocs-mcp-hub",
+          status: "ok",
+          oauth: oauthEnabled(env),
+          liveProvider: env.LIVE_PROVIDER === "enabled",
+        });
       const who = await identity(req, env);
       return await handleAuthenticated(req, env, who);
     } catch (e) {
       e = rpcFault(e);
+      // A signed-out (or lapsed) browser opening the dashboard goes to sign in, not to JSON.
+      if (
+        e instanceof Fault &&
+        e.code === "authentication_required" &&
+        req.method === "GET" &&
+        ["/", "/dashboard"].includes(new URL(req.url).pathname)
+      )
+        return new Response(null, {
+          status: 303,
+          headers: { ...responseHeaders, Location: "/login" },
+        });
       return json(
         {
           error:
@@ -312,6 +338,15 @@ const worker = {
     if (oauthEnabled(env)) await cleanupOAuth(env);
   },
 } satisfies ExportedHandler<Env>;
+/** The production host is HTTPS-only for a year: this host only, since includeSubDomains
+ * or preload would bind the whole zone. */
+function secure(response: Response, env: Env): Response {
+  if (env.PUBLIC_ORIGIN !== PRODUCTION_LOGIN.origin || env.APP_MODE !== "production")
+    return response;
+  const result = new Response(response.body, response);
+  result.headers.set("Strict-Transport-Security", "max-age=31536000");
+  return result;
+}
 // Every HTML response carries Cache-Control no-transform (see no-transform.ts).
 export default {
   ...worker,
@@ -320,6 +355,6 @@ export default {
     env: Env,
     ctx?: ExecutionContext,
   ): Promise<Response> {
-    return withNoTransform(await worker.fetch(req, env, ctx));
+    return withNoTransform(secure(await worker.fetch(req, env, ctx), env));
   },
 } satisfies ExportedHandler<Env>;

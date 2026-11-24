@@ -461,6 +461,46 @@ describe("product capability authorization (real workerd/D1)", () => {
 describe("integrated capability router", () => {
   const run = (request: Request) =>
     worker.fetch(request, { ...env, ...cfg } as Env);
+  it("sends a signed-out or lapsed browser from the dashboard to sign in, with HSTS", async () => {
+    for (const path of ["/", "/dashboard"]) {
+      const anonymous = await run(new Request(origin + path));
+      expect(anonymous.status).toBe(303);
+      expect(anonymous.headers.get("Location")).toBe("/login");
+      expect(anonymous.headers.get("Strict-Transport-Security")).toBe(
+        "max-age=31536000",
+      );
+      // A cookie for no live session behaves the same.
+      expect((await run(req(path))).headers.get("Location")).toBe("/login");
+    }
+    // API callers still get JSON, not a redirect.
+    const api = await run(new Request(origin + "/api/status"));
+    expect(api.status).toBe(401);
+    expect(await api.json()).toEqual({ error: "authentication_required" });
+    await seed();
+    const page = await run(req("/dashboard"));
+    expect(page.status).toBe(200);
+    expect(page.headers.get("Content-Type")).toContain("text/html");
+    expect(page.headers.get("Strict-Transport-Security")).toBe("max-age=31536000");
+  });
+  it("reports health without credentials, secrets or account data", async () => {
+    const health = await run(new Request(origin + "/health"));
+    expect(health.status).toBe(200);
+    expect(await health.json()).toEqual({
+      service: "vocs-mcp-hub",
+      status: "ok",
+      oauth: false,
+      liveProvider: false,
+    });
+  });
+  it("sends HSTS only from the production origin", async () => {
+    const local = await worker.fetch(new Request("http://localhost:8787/health"), {
+      ...env,
+      ...cfg,
+      APP_MODE: "local",
+      PUBLIC_ORIGIN: "http://localhost:8787",
+    } as Env);
+    expect(local.headers.get("Strict-Transport-Security")).toBeNull();
+  });
   it("enforces cookie and scoped client boundaries through the real Worker router", async () => {
     await seed("alice", ["dashboard:manage", "models:read"]);
     expect((await run(req("/api/status"))).status).toBe(200);
@@ -514,12 +554,26 @@ describe("integrated capability router", () => {
     expect((await run(req("/api/status"))).status).toBe(401);
     expect((await run(bearer(token))).status).toBe(401);
   });
-  it("requires fresh source authentication for browser mutations while reads and revocation remain available", async () => {
+  it("browser mutations need the live product session, not a minutes-old Vocs sign-in", async () => {
     await seed();
     const issued = await issue();
+    // Four hours since the Vocs Login sign-in: still inside the 8-hour source session.
     await db
       .prepare("UPDATE hub_login_session SET authenticated_at = ?")
-      .bind(Date.now() - 300_001)
+      .bind(Date.now() - 4 * 3600_000)
+      .run();
+    for (const path of ["/api/key", "/api/policy", "/api/speech", "/api/approve"]) {
+      const result = await run(req(path, "alice", {}));
+      // The request reaches validation (an empty body is invalid), never a freshness refusal.
+      expect(await result.json()).not.toEqual({
+        error: "fresh_authentication_required",
+      });
+      expect(result.status).not.toBe(401);
+    }
+    // A sign-in time in the future is still refused.
+    await db
+      .prepare("UPDATE hub_login_session SET authenticated_at = ?")
+      .bind(Date.now() + 60_000)
       .run();
     expect((await run(req("/api/status"))).status).toBe(200);
     expect(

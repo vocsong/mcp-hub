@@ -1,5 +1,11 @@
 # Shared Vocs Login for MCP Hub
 
+> **Production note, 2026-11-24.** `mcp.vocs.io` now runs the full Hub. Dashboard changes need a
+> live product session rather than a five-minute source sign-in, because Vocs Login cannot force
+> a re-authentication. MCP clients use lasting OAuth connections. See [PRODUCTION.md](PRODUCTION.md).
+> References below to `wrangler.preview.live.jsonc` and the mock describe the earlier
+> identity-only preview.
+
 This integration consumes the first-party identity handoff from
 [`vocs.io` develop, `170504d`](https://github.com/vocsong/vocs.io/blob/170504d54066c0717c8ef59d52963aa204a9499c/auth/README.md).
 It replaces the need to activate the duplicate Better Auth service proposed in

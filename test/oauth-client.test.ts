@@ -26,6 +26,7 @@ import { MODEL, type Env } from "../src/types";
 import loginSchema from "../migrations/login/0001_product_sessions.sql?raw";
 import capabilitySchema from "../migrations/login/0002_capability_clients.sql?raw";
 import oauthSchema from "../migrations/login/0003_oauth_grants.sql?raw";
+import connectionSchema from "../migrations/login/0004_persistent_connections.sql?raw";
 
 const origin = "https://mcp.vocs.io";
 const resource = origin + "/openrouter";
@@ -93,7 +94,7 @@ class MemoryOAuthClient implements OAuthClientProvider {
 }
 
 beforeAll(async () => {
-  for (const schema of [loginSchema, capabilitySchema, oauthSchema]) {
+  for (const schema of [loginSchema, capabilitySchema, oauthSchema, connectionSchema]) {
     for (const sql of schema
       .split(";")
       .map((s) => s.trim())
@@ -250,8 +251,9 @@ describe("MCP SDK OAuth client interoperability", () => {
     ).toBe("AUTHORIZED");
     expect(provider.storedTokens?.access_token).toBeTruthy();
     expect(provider.storedTokens?.scope).toBe("models:read");
-    expect(provider.storedTokens?.refresh_token).toBeUndefined();
-    expect(provider.storedTokens?.expires_in).toBeLessThanOrEqual(300);
+    // The SDK keeps the rotating refresh token so the client can stay connected.
+    expect(provider.storedTokens?.refresh_token).toBeTruthy();
+    expect(provider.storedTokens?.expires_in).toBeLessThanOrEqual(900);
     const exchange = new URLSearchParams(
       trace.find((r) => r.path === "/oauth/token")!.body,
     );
@@ -334,6 +336,18 @@ describe("MCP SDK OAuth client interoperability", () => {
       expect((await localFetch(resource, { headers: bearer })).status).toBe(
         401,
       );
+      // A dashboard revoke also ends renewal: the stored refresh token is refused.
+      const renewed = await localFetch(origin + "/oauth/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "refresh_token",
+          refresh_token: provider.storedTokens!.refresh_token!,
+          client_id: provider.clientInformation()!.client_id,
+        }),
+      });
+      expect(renewed.status).toBe(400);
+      expect(await renewed.json()).toMatchObject({ error: "invalid_grant" });
     } finally {
       await client.close();
     }

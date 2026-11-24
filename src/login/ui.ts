@@ -15,7 +15,7 @@ const shell = (
     title: `${title} · MCP Hub`,
     head: '<script src="/login/ui.js" defer></script>',
     card: `${requester(who, "MCP Hub")}<div class="mcp-focus-title"><h1>${title}</h1>${lead}</div>${before}<div class="mcp-actions">${actions}<p id="status" class="mcp-status" role="status" aria-live="polite"></p></div>${after}`,
-    foot: '<a href="/">← Back to the public mock preview</a><span>Private by invitation</span>',
+    foot: '<a href="/">← Back to MCP Hub</a><span>Private by invitation</span>',
   });
 export const loginHtml = (failed: boolean) =>
   shell(
@@ -32,8 +32,8 @@ export const accountHtml = shell(
   "Your MCP Hub account",
   "Your account on",
   '<p id="account" class="v-text mcp-account">Checking your session…</p>',
-  '<button id="logout" class="v-btn v-btn-secondary v-btn-lg v-btn-block" disabled>Sign out of MCP Hub</button><a class="v-btn v-btn-ghost" href="/login">Sign in again</a>',
-  `<div class="v-note">${icon.info()}<span>Product permissions: none. The dashboard is still a public mock, and paid capabilities remain disabled.</span></div>`,
+  '<a class="v-btn v-btn-primary v-btn-lg v-btn-block" href="/dashboard">Open your dashboard <span class="v-arrow" aria-hidden="true">→</span></a><button id="logout" class="v-btn v-btn-secondary v-btn-block" disabled>Sign out of MCP Hub</button><a class="v-btn v-btn-ghost" href="/login">Sign in again</a>',
+  `<div class="v-note">${icon.info()}<span>Your dashboard holds your OpenRouter key, your limits, speech approvals and the MCP clients you have connected. Signing in alone authorizes no client and no paid request.</span></div>`,
   '<p class="mcp-hint">This product session lasts up to 30 minutes. Signing out here does not sign you out of Vocs Login.</p>',
 );
 export const loginScript = `const status=document.querySelector('#status');let busy=false;let generation=0;let starting=false;let navigation=0;
@@ -70,7 +70,7 @@ export function loginHtmlForProfile(
       "Continue through Vocs Login with Google, GitHub or a passkey.",
       "Continue through the separate Vocs Login staging service using your existing staging account.",
     ],
-    ["Back to the public mock preview", "Back to models-only staging"],
+    ["Back to MCP Hub", "Back to models-only staging"],
     [
       '<div class="v-requester-what">MCP Hub</div>',
       '<div class="v-requester-what">MCP Hub staging</div>',
@@ -82,10 +82,14 @@ export function accountHtmlForProfile(profile: LoginProfile): string {
   return rewrite(accountHtml, [
     ["Your MCP Hub account", "Your staging MCP Hub account", "all"],
     [
-      "Product permissions: none. The dashboard is still a public mock, and paid capabilities remain disabled.",
+      '<a class="v-btn v-btn-primary v-btn-lg v-btn-block" href="/dashboard">Open your dashboard <span class="v-arrow" aria-hidden="true">→</span></a>',
+      "",
+    ],
+    [
+      "Your dashboard holds your OpenRouter key, your limits, speech approvals and the MCP clients you have connected. Signing in alone authorizes no client and no paid request.",
       "Sign-in alone grants no MCP access. Restart authorization from your client to request models:read. Paid requests, keys, audio and dashboard changes are unavailable in staging.",
     ],
-    ["Back to the public mock preview", "Back to models-only staging"],
+    ["Back to MCP Hub", "Back to models-only staging"],
     [
       '<div class="v-requester-what">MCP Hub</div>',
       '<div class="v-requester-what">MCP Hub staging</div>',

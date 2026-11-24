@@ -4,10 +4,16 @@ import {
   waitOnExecutionContext,
 } from "cloudflare:test";
 import { beforeAll, beforeEach, describe, it, expect } from "vitest";
-import { handleOAuth, type OAuthEnv } from "../src/oauth";
+import {
+  handleOAuth,
+  cleanupOAuth,
+  ACCESS_TOKEN_TTL,
+  type OAuthEnv,
+} from "../src/oauth";
 import { hashLoginToken, VOCS_ISSUER } from "../src/login/worker";
 import schema from "../migrations/login/0001_product_sessions.sql?raw";
 import oauthSchema from "../migrations/login/0003_oauth_grants.sql?raw";
+import connectionSchema from "../migrations/login/0004_persistent_connections.sql?raw";
 const db = (env as unknown as { LOGIN_DB: D1Database }).LOGIN_DB;
 const origin = "https://mcp.vocs.io",
   resource = origin + "/openrouter";
@@ -148,7 +154,7 @@ const access = (token: string, path = "/openrouter", body?: unknown) =>
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
 beforeAll(async () => {
-  for (const sql of [schema, oauthSchema])
+  for (const sql of [schema, oauthSchema, connectionSchema])
     for (const stmt of sql
       .split(";")
       .map((x) => x.trim())
@@ -157,6 +163,8 @@ beforeAll(async () => {
 });
 beforeEach(async () => {
   for (const table of [
+    "hub_oauth_credential",
+    "hub_oauth_connection",
     "hub_oauth_consent",
     "hub_oauth_grant",
     "hub_oauth_rate",
@@ -207,10 +215,10 @@ describe("official-library OAuth with primary D1 guards", () => {
     expect(c.status).toBe(401);
     expect(c.headers.get("WWW-Authenticate")).toContain("resource_metadata");
   });
-  it("requires explicit consent, escapes client names, issues no refresh token and no dashboard", async () => {
+  it("requires explicit consent, escapes client names, issues a refresh token and no dashboard", async () => {
     const { token } = await issue();
-    expect(token.refresh_token).toBeUndefined();
-    expect(token.expires_in).toBeLessThanOrEqual(300);
+    expect(token.refresh_token).toEqual(expect.any(String));
+    expect(token.expires_in).toBeLessThanOrEqual(ACCESS_TOKEN_TTL);
     const r = await access(token.access_token);
     expect(r.status).toBe(200);
     expect(await r.json()).toMatchObject({
@@ -324,7 +332,7 @@ describe("official-library OAuth with primary D1 guards", () => {
     expect(u.searchParams.get("iss")).toBe(origin);
     expect((await approve(b)).status).toBe(400);
   });
-  it("immediately blocks source grant removal, suspension, logout and browser revoke", async () => {
+  it("immediately blocks source grant removal, suspension and browser revoke, but survives sign-out", async () => {
     let { token } = await issue();
     await db
       .prepare(
@@ -351,9 +359,10 @@ describe("official-library OAuth with primary D1 guards", () => {
       ).status,
     ).toBe(200);
     expect((await access(token.access_token)).status).toBe(401);
+    // The lasting connection does not hang on the browser session that approved it.
     ({ token } = await issue());
     await db.prepare("DELETE FROM hub_login_session").run();
-    expect((await access(token.access_token)).status).toBe(401);
+    expect((await access(token.access_token)).status).toBe(200);
   });
   it("standard token revocation uses a D1 tombstone and wrong client cannot revoke", async () => {
     const { token, client } = await issue(),
@@ -370,7 +379,7 @@ describe("official-library OAuth with primary D1 guards", () => {
       );
     }
   });
-  it("expired freshness and concurrent exchange fail closed", async () => {
+  it("concurrent exchange creates one connection and a lapsing session asks to sign in", async () => {
     const client = await register(),
       b = await begin(client),
       r = await approve(b);
@@ -380,11 +389,22 @@ describe("official-library OAuth with primary D1 guards", () => {
       exchange(client, code),
     ]);
     expect(responses.filter((r) => r.status === 200)).toHaveLength(1);
+    expect(
+      (await db.prepare("SELECT count(*) n FROM hub_oauth_connection").first<{ n: number }>())!.n,
+    ).toBe(1);
+    // A Vocs sign-in from hours ago is fine while the product session lives.
     await db
       .prepare("UPDATE hub_login_session SET authenticated_at=?")
-      .bind(Date.now() - 250000)
+      .bind(Date.now() - 4 * 3600000)
       .run();
-    expect((await begin(client)).r.status).toBe(401);
+    expect((await begin(client)).r.status).toBe(200);
+    await db
+      .prepare("UPDATE hub_login_session SET expires_at=?")
+      .bind(Date.now() + 30000)
+      .run();
+    const lapsing = await begin(client);
+    expect(lapsing.r.status).toBe(401);
+    expect(lapsing.html).toContain('href="/login"');
   });
   it("asks a signed-out browser to sign in on a styled, script-free page", async () => {
     const r = await call("/oauth/authorize?client_id=x");
@@ -397,7 +417,7 @@ describe("official-library OAuth with primary D1 guards", () => {
     expect(html).toContain("restart authorization from your client");
     expect(html).not.toMatch(/<style|\sstyle=|<script/);
   });
-  it("rechecks source grants and freshness at token exchange", async () => {
+  it("rechecks source grants and the source session at token exchange", async () => {
     const client = await register();
     let b = await begin(client),
       r = await approve(b),
@@ -415,11 +435,12 @@ describe("official-library OAuth with primary D1 guards", () => {
     b = await begin(client);
     r = await approve(b);
     code = new URL(r.headers.get("Location")!).searchParams.get("code")!;
-    await db
-      .prepare("UPDATE hub_login_session SET authenticated_at=?")
-      .bind(Date.now() - 250000)
-      .run();
+    // Signing out between consent and exchange voids the unexchanged code.
+    await db.prepare("DELETE FROM hub_login_session").run();
     expect((await exchange(client, code)).status).toBe(400);
+    expect(
+      (await db.prepare("SELECT count(*) n FROM hub_oauth_connection").first<{ n: number }>())!.n,
+    ).toBe(0);
   });
   it("permits a selected subset, never scopes not requested, and rejects refresh", async () => {
     const client = await register(),
@@ -594,9 +615,184 @@ describe("official-library OAuth with primary D1 guards", () => {
     await kv.put(key, saved, { expirationTtl: 300 });
     expect((await access(token.access_token)).status).toBe(401);
     const row = await db
-      .prepare("SELECT token_hash FROM hub_oauth_token WHERE token_hash=?")
+      .prepare(
+        "SELECT c.revoked_at FROM hub_oauth_credential t JOIN hub_oauth_connection c ON c.id=t.connection_id WHERE t.token_hash=?",
+      )
       .bind(await hashLoginToken(token.access_token))
-      .first();
-    expect(row).not.toBeNull();
+      .first<{ revoked_at: number | null }>();
+    expect(row?.revoked_at).toEqual(expect.any(Number));
+  });
+});
+
+const renew = (client: string, refresh: string) =>
+  call("/oauth/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      client_id: client,
+      grant_type: "refresh_token",
+      refresh_token: refresh,
+    }),
+  });
+type Tokens = { access_token: string; refresh_token: string };
+async function renewed(client: string, refresh: string): Promise<Tokens> {
+  const r = await renew(client, refresh);
+  expect(r.status).toBe(200);
+  return (await r.json()) as Tokens;
+}
+const connectionId = async () =>
+  ((await db.prepare("SELECT id FROM hub_oauth_connection").first<{ id: string }>())!).id;
+
+describe("lasting connections with rotating refresh tokens", () => {
+  it("refreshes with rotation, records every token and refuses a superseded refresh token", async () => {
+    const { client, token } = await issue();
+    const first = token as Tokens;
+    const second = await renewed(client, first.refresh_token);
+    expect(second.refresh_token).not.toBe(first.refresh_token);
+    expect((await access(second.access_token)).status).toBe(200);
+    const third = await renewed(client, second.refresh_token);
+    expect((await access(third.access_token)).status).toBe(200);
+    // Using the newer token retires the one before it: the first can never come back.
+    const replay = await renew(client, first.refresh_token);
+    expect(replay.status).toBe(400);
+    expect(await replay.json()).toMatchObject({ error: "invalid_grant" });
+    const kinds = await db
+      .prepare("SELECT kind, count(*) n FROM hub_oauth_credential GROUP BY kind ORDER BY kind")
+      .all<{ kind: string; n: number }>();
+    expect(kinds.results).toEqual([
+      { kind: "access", n: 3 },
+      { kind: "refresh", n: 3 },
+    ]);
+    // Another client cannot use this client's refresh token.
+    expect((await renew(await register(), third.refresh_token)).status).toBe(400);
+  });
+  it("outlives the browser session that approved it and keeps renewing", async () => {
+    const { client, token } = await issue();
+    await db.prepare("DELETE FROM hub_login_session").run();
+    const next = await renewed(client, (token as Tokens).refresh_token);
+    expect((await access(next.access_token)).status).toBe(200);
+    const used = await db
+      .prepare("SELECT last_used_at, created_at FROM hub_oauth_connection")
+      .first<{ last_used_at: number; created_at: number }>();
+    expect(used!.last_used_at).toBeGreaterThanOrEqual(used!.created_at);
+  });
+  it.each([
+    "dashboard revoke",
+    "principal disabled",
+    "grant removed",
+    "connection expired",
+  ])("stops renewal and access after %s", async (change) => {
+    const { client, token } = await issue();
+    const t = token as Tokens;
+    if (change === "dashboard revoke")
+      expect(
+        (
+          await call("/api/oauth/grants/" + (await connectionId()), {
+            method: "DELETE",
+            headers: { cookie, Origin: origin },
+          })
+        ).status,
+      ).toBe(200);
+    if (change === "principal disabled")
+      await db.prepare("UPDATE hub_login_principal SET disabled_at=1").run();
+    if (change === "grant removed")
+      await db
+        .prepare("DELETE FROM hub_login_permission WHERE permission='models:read'")
+        .run();
+    if (change === "connection expired")
+      await db
+        .prepare("UPDATE hub_oauth_connection SET expires_at=?")
+        .bind(Date.now() - 1)
+        .run();
+    expect((await access(t.access_token)).status).toBe(401);
+    const r = await renew(client, t.refresh_token);
+    expect(r.status).toBe(400);
+    expect(await r.json()).toMatchObject({ error: "invalid_grant" });
+  });
+  it("revoking the refresh token (RFC 7009) ends the whole connection", async () => {
+    const { client, token } = await issue();
+    const t = token as Tokens;
+    const r = await call("/oauth/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ client_id: client, token: t.refresh_token }),
+    });
+    expect(r.status).toBe(200);
+    expect((await access(t.access_token)).status).toBe(401);
+    expect((await renew(client, t.refresh_token)).status).toBe(400);
+  });
+  it("lists connections by client name and last use on the dashboard", async () => {
+    await issue();
+    const list = await call("/api/oauth/grants", { headers: { cookie } });
+    expect(list.status).toBe(200);
+    const { grants } = (await list.json()) as {
+      grants: { clientName: string; lastUsedAt: number; expiresAt: number }[];
+    };
+    expect(grants).toHaveLength(1);
+    expect(grants[0].clientName).toBe("Test <script>");
+    expect(grants[0].lastUsedAt).toEqual(expect.any(Number));
+    expect(grants[0].expiresAt).toBeGreaterThan(Date.now() + 29 * 86400000);
+  });
+  it("registers public clients that ask for refresh_token and no other grant", async () => {
+    const reg = (grant_types: string[]) =>
+      call("/oauth/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          client_name: "Grants",
+          redirect_uris: ["http://localhost:3000/callback"],
+          token_endpoint_auth_method: "none",
+          grant_types,
+          response_types: ["code"],
+        }),
+      });
+    expect((await reg(["authorization_code", "refresh_token"])).status).toBe(201);
+    for (const grants of [
+      ["refresh_token"],
+      ["client_credentials"],
+      ["authorization_code", "implicit"],
+      ["authorization_code", "authorization_code"],
+    ])
+      expect((await reg(grants)).status).toBe(400);
+  });
+  it("cleanup removes expired credentials and long-ended connections only", async () => {
+    await issue();
+    const id = await connectionId();
+    const old = Date.now() - 8 * 86400000;
+    await db
+      .prepare(
+        "INSERT INTO hub_oauth_connection(id,issuer,subject,client_id,resource,scopes,created_at,expires_at,last_used_at,revoked_at) VALUES ('ended',?,?,?,?,?,?,?,?,?)",
+      )
+      .bind(VOCS_ISSUER, "alice", "c", resource, '["models:read"]', old, old + 86400000, old, old)
+      .run();
+    await db
+      .prepare("INSERT INTO hub_oauth_credential VALUES ('stale',?,?,?,?)")
+      .bind(id, "c", "access", Date.now() - 1)
+      .run();
+    await cleanupOAuth(cfg);
+    const ids = (
+      await db.prepare("SELECT id FROM hub_oauth_connection").all<{ id: string }>()
+    ).results.map((r) => r.id);
+    expect(ids).toEqual([id]);
+    expect(
+      await db.prepare("SELECT 1 FROM hub_oauth_credential WHERE token_hash='stale'").first(),
+    ).toBeNull();
+    expect(
+      (await db.prepare("SELECT count(*) n FROM hub_oauth_credential").first<{ n: number }>())!.n,
+    ).toBe(2);
+  });
+  it("a signed-out authorization sets a ten-minute return to the same request", async () => {
+    const r = await call("/oauth/authorize?client_id=x&state=s");
+    expect(r.status).toBe(401);
+    const set = r.headers.get("Set-Cookie")!;
+    expect(set).toMatch(/^__Host-mcp\.return=[A-Za-z0-9_-]+; Path=\/; Secure; HttpOnly; SameSite=Lax; Max-Age=600$/);
+    const value = set.split(";")[0].split("=")[1];
+    expect(atob(value.replace(/-/g, "+").replace(/_/g, "/"))).toBe(
+      "/oauth/authorize?client_id=x&state=s",
+    );
+    // Only authorization requests resume: the grants API sets nothing.
+    expect(
+      (await call("/api/oauth/grants")).headers.get("Set-Cookie"),
+    ).toBeNull();
   });
 });

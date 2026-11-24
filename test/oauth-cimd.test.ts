@@ -14,6 +14,7 @@ import type { Env } from "../src/types";
 import loginSchema from "../migrations/login/0001_product_sessions.sql?raw";
 import capabilitySchema from "../migrations/login/0002_capability_clients.sql?raw";
 import oauthSchema from "../migrations/login/0003_oauth_grants.sql?raw";
+import connectionSchema from "../migrations/login/0004_persistent_connections.sql?raw";
 const origin = "https://mcp.vocs.io",
   resource = origin + "/openrouter";
 const clientId = "https://sdk-cimd.example/client.json";
@@ -53,7 +54,7 @@ async function form(values: Record<string, string>) {
   });
 }
 beforeAll(async () => {
-  for (const schema of [loginSchema, capabilitySchema, oauthSchema])
+  for (const schema of [loginSchema, capabilitySchema, oauthSchema, connectionSchema])
     for (const sql of schema
       .split(";")
       .map((s) => s.trim())
@@ -198,18 +199,20 @@ describe("CIMD private_key_jwt interoperability", () => {
       refresh_token?: string;
     };
     expect(token.access_token).toBeTruthy();
-    expect(token.refresh_token).toBeUndefined();
+    expect(token.refresh_token).toBeTruthy();
     expect(requested).toContain(clientId);
     expect(requested).toContain(jwksUri);
     const mapping = await db
-      .prepare("SELECT grant_id FROM hub_oauth_token WHERE token_hash=?")
+      .prepare(
+        "SELECT connection_id FROM hub_oauth_credential WHERE token_hash=? AND kind='access'",
+      )
       .bind(await hashLoginToken(token.access_token))
-      .first<{ grant_id: string }>();
+      .first<{ connection_id: string }>();
     expect(mapping).toBeTruthy();
     const active = async () =>
       (await db
-        .prepare("SELECT revoked_at FROM hub_oauth_grant WHERE id=?")
-        .bind(mapping!.grant_id)
+        .prepare("SELECT revoked_at FROM hub_oauth_connection WHERE id=?")
+        .bind(mapping!.connection_id)
         .first<{ revoked_at: number | null }>())!.revoked_at;
     // Simulate a missing/stale KV token while keeping the primary-consistent map.
     const listed = await kv.list({ prefix: "token:" });
