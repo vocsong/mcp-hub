@@ -78,6 +78,26 @@ staging login database is restored, leave discovery off and replace the OAuth
 namespace before re-enrolling clients so the restore cannot revive a grant.
 Neither authentication nor the OAuth scope can grant a project or enable a write tool.
 
+## First ChatGPT / Dots setup
+
+ChatGPT's **Advanced OAuth settings → User-Defined OAuth Client** shows an optional
+client secret and token endpoint auth method `none`. After separate staging
+approval, use a new preregistered 16-character alphanumeric client ID, leave the
+secret blank, and select only `control:discover`. Use the exact callback shown for
+the new `/vocs-code` connection. The models-only preflight showed
+`https://chatgpt.com/connector_platform_oauth_redirect`; don't assume the callback
+from an existing connector applies if ChatGPT displays a different one.
+
+[ChatGPT's stable callback](https://developers.openai.com/plugins/build/auth#protect-callbacks-with-issuer-identification)
+requires RFC 9207 issuer identification. The advertised issuer, protected-resource
+`authorization_servers` entry, and `iss` on approval and denial redirects all
+use the exact staging `/vocs-code` URL, not the origin-only OpenRouter issuer.
+The local test uses a synthetic public client with the observed HTTPS callback
+and never follows it. It does not prove ChatGPT can discover this path-based
+issuer, accept the callback, or send `resource` on both exchange and refresh.
+Verify those with the real client before expanding the rollout. The existing
+models-only Dots connection used CIMD and does not qualify this OAuth flow.
+
 ## Local cross-Worker check
 
 After `npm run build:staging` in this repo, build `relay/src/entry.ts` with the

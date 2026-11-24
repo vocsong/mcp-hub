@@ -31,6 +31,12 @@ const client = {
   redirectUri: "http://127.0.0.1:43109/callback",
 };
 const wrongCallback = "http://127.0.0.1:43110/callback";
+// Synthetic client ID, exact HTTPS callback observed in ChatGPT's user-defined OAuth setup.
+const chatGptClient = {
+  id: "ChatGptFixture01",
+  name: "ChatGPT public-client regression",
+  redirectUri: "https://chatgpt.com/connector_platform_oauth_redirect",
+};
 const account = "vocs-v1";
 const toolNames = [
   "capabilities",
@@ -126,7 +132,7 @@ const mf = new Miniflare(
         bindings: {
           VOCS_CODE_OAUTH_ENABLED: "true",
           VOCS_CODE_CONSENT_SECRET: random(),
-          VOCS_CODE_CLIENTS: JSON.stringify([client]),
+          VOCS_CODE_CLIENTS: JSON.stringify([client, chatGptClient]),
         },
         d1Databases: loginDb,
         durableObjects: {
@@ -184,14 +190,19 @@ function form(route, fields, cookie) {
 }
 const tokenForm = (fields) =>
   form(tokenPath, { client_id: client.id, ...fields });
-const refresh = (refreshToken) =>
+const refresh = (refreshToken, clientId = client.id) =>
   tokenForm({
+    client_id: clientId,
     grant_type: "refresh_token",
     resource,
     refresh_token: refreshToken,
   });
-async function revoke(token, hint) {
-  const response = await tokenForm({ token, token_type_hint: hint });
+async function revoke(token, hint, clientId = client.id) {
+  const response = await tokenForm({
+    client_id: clientId,
+    token,
+    token_type_hint: hint,
+  });
   status(response, 200, `RFC 7009 ${hint} revocation`);
   assert(
     (await response.text()) === "",
@@ -322,12 +333,12 @@ async function seedSession(db, subject, relayAccount) {
   };
 }
 
-function authorization(overrides = {}) {
+function authorization(overrides = {}, registration = client) {
   const verifier = random();
   const state = random();
   const params = parameters({
-    client_id: client.id,
-    redirect_uri: client.redirectUri,
+    client_id: registration.id,
+    redirect_uri: registration.redirectUri,
     response_type: "code",
     scope,
     resource,
@@ -359,22 +370,29 @@ function hiddenFields(html, names) {
     }),
   );
 }
-async function consent(owner) {
-  const flow = authorization();
-  const response = await hub(flow.route, { headers: { Cookie: owner.cookie } });
-  status(response, 200, "consent GET with staging session");
+async function consent(owner, registration = client) {
+  const flow = authorization({}, registration);
+  const response = await hub(flow.route, {
+    headers: { Cookie: owner.cookie, "Sec-Fetch-Site": "cross-site" },
+  });
+  status(response, 200, "cross-site consent GET with staging session");
   const page = await response.text();
   assert(
-    page.includes(client.redirectUri) && page.includes(scope),
+    page.includes(registration.redirectUri) && page.includes(scope),
     "consent did not show exact callback and scope",
   );
   const fields = hiddenFields(page, ["client_id", "handle", "proof"]);
-  assert(fields.client_id === client.id, "consent used wrong client");
+  assert(fields.client_id === registration.id, "consent used wrong client");
   const cookies = response.headers
     .getSetCookie()
     .filter((cookie) => /^__Host-oauth-consent-[a-f0-9]{16}=/.test(cookie));
   assert.equal(cookies.length, 1, "consent cookie not relayed by staging");
-  return { ...flow, fields, consentCookie: cookies[0].split(";")[0] };
+  return {
+    ...flow,
+    fields,
+    registration,
+    consentCookie: cookies[0].split(";")[0],
+  };
 }
 function decide(flow, owner, decision = "approve") {
   return form(
@@ -385,10 +403,10 @@ function decide(flow, owner, decision = "approve") {
 }
 function callback(response, flow, label) {
   status(response, 302, label);
-  // Inspect the Location only. Neither the callback nor its port is ever contacted.
+  // Inspect Location without following it. No external callback is contacted.
   const url = new URL(response.headers.get("Location"));
   assert(
-    url.origin + url.pathname === client.redirectUri &&
+    url.origin + url.pathname === flow.registration.redirectUri &&
       !url.hash &&
       !url.username &&
       !url.password,
@@ -400,7 +418,8 @@ function callback(response, flow, label) {
     `${label}: state not preserved`,
   );
   assert(
-    url.searchParams.get("iss") === resource,
+    url.searchParams.getAll("iss").length === 1 &&
+      url.searchParams.get("iss") === resource,
     `${label}: wrong response issuer`,
   );
   return url.searchParams;
@@ -413,8 +432,9 @@ async function approve(owner, flow) {
     "callback did not return one code",
   );
   return {
+    client_id: flow.registration.id,
     grant_type: "authorization_code",
-    redirect_uri: client.redirectUri,
+    redirect_uri: flow.registration.redirectUri,
     code,
     code_verifier: flow.verifier,
     resource,
@@ -476,6 +496,9 @@ try {
   );
   assert(
     JSON.stringify(issuer.scopes_supported) === JSON.stringify([scope]) &&
+      issuer.authorization_response_iss_parameter_supported === true &&
+      JSON.stringify(issuer.token_endpoint_auth_methods_supported) ===
+        '["none"]' &&
       JSON.stringify(issuer.code_challenge_methods_supported) === '["S256"]' &&
       JSON.stringify(issuer.grant_types_supported?.sort()) ===
         '["authorization_code","refresh_token"]' &&
@@ -821,6 +844,38 @@ try {
     400,
     "invalid_grant",
     "authorization code replay",
+  );
+
+  phase = "ChatGPT HTTPS callback with preregistered public client";
+  const chatGptConsent = await consent(owner, chatGptClient);
+  const chatGptDenial = callback(
+    await decide(chatGptConsent, owner, "deny"),
+    chatGptConsent,
+    "ChatGPT callback on denial",
+  );
+  assert(
+    chatGptDenial.get("error") === "access_denied" &&
+      !chatGptDenial.has("code"),
+    "denial returned a code or wrong error for ChatGPT",
+  );
+  const chatGptCode = await approve(owner, await consent(owner, chatGptClient));
+  const chatGptGrant = await credentials(
+    await tokenForm(chatGptCode),
+    "ChatGPT public-client code exchange",
+  );
+  await allowedDiscovery(chatGptGrant.access_token, "ChatGPT tools discovery");
+  const chatGptRefresh = await credentials(
+    await refresh(chatGptGrant.refresh_token, chatGptClient.id),
+    "ChatGPT public-client refresh",
+  );
+  await allowedDiscovery(
+    chatGptRefresh.access_token,
+    "ChatGPT tools discovery after refresh",
+  );
+  await revoke(chatGptRefresh.refresh_token, "refresh_token", chatGptClient.id);
+  await deniedDiscovery(
+    chatGptRefresh.access_token,
+    "ChatGPT tools discovery after revocation",
   );
 
   assert.equal(
