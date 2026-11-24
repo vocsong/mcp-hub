@@ -21,6 +21,8 @@ export const VOCS_ISSUER = PRODUCTION_LOGIN.issuer;
 export const PRODUCT_CLIENT = PRODUCTION_LOGIN.clientId;
 const STATE_COOKIE = "__Host-mcp.login";
 const SESSION_COOKIE = "__Host-mcp.session";
+const RETURN_COOKIE = "__Host-mcp.return";
+const RETURN_MS = 10 * 60_000;
 const FLOW_MS = 5 * 60_000;
 const SESSION_MS = 30 * 60_000;
 const SOURCE_SESSION_MS = 8 * 60 * 60_000;
@@ -63,6 +65,42 @@ function base64url(value: Uint8Array): string {
     .replace(/=+$/, "");
 }
 const random = () => base64url(crypto.getRandomValues(new Uint8Array(32)));
+/** Only a same-origin OAuth authorization request may be resumed after sign-in. */
+function returnTarget(value: string): boolean {
+  return (
+    value.startsWith("/oauth/authorize?") &&
+    value.length <= 2048 &&
+    !/[\s\\]/.test(value)
+  );
+}
+/** Cookie that sends a completed sign-in back to `target`, or null if it is not resumable. */
+export function returnCookie(target: string): string | null {
+  return returnTarget(target)
+    ? cookie(
+        RETURN_COOKIE,
+        base64url(new TextEncoder().encode(target)),
+        RETURN_MS / 1000,
+      )
+    : null;
+}
+function readReturn(request: Request): string | null {
+  const values = (request.headers.get("Cookie") || "")
+    .split(";")
+    .map((part) => part.trim())
+    .filter((part) => part.startsWith(RETURN_COOKIE + "="));
+  const raw = values.length === 1 ? values[0].slice(RETURN_COOKIE.length + 1) : "";
+  if (!/^[A-Za-z0-9_-]{1,2800}$/.test(raw)) return null;
+  try {
+    const bytes = Uint8Array.from(
+      atob(raw.replace(/-/g, "+").replace(/_/g, "/")),
+      (c) => c.charCodeAt(0),
+    );
+    const target = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    return returnTarget(target) ? target : null;
+  } catch {
+    return null;
+  }
+}
 export async function hashLoginToken(value: string): Promise<string> {
   return base64url(
     new Uint8Array(
@@ -341,8 +379,11 @@ async function callback(
         ),
     ]);
     if (results[1].meta.changes !== 1) return failed();
-    const result = redirect("/account");
+    // An MCP client's authorization that sent the browser here resumes; otherwise the account.
+    const resume = readReturn(request);
+    const result = redirect(resume ?? "/account");
     result.headers.append("Set-Cookie", cookie(STATE_COOKIE, "", 0));
+    if (resume) result.headers.append("Set-Cookie", cookie(RETURN_COOKIE, "", 0));
     result.headers.append(
       "Set-Cookie",
       cookie(SESSION_COOKIE, token, Math.floor((expires - now) / 1000)),

@@ -1,14 +1,14 @@
 # Security and release gates
 
-## Disabled capability phase
+## Production
 
-[CAPABILITY-TRIAL.md](CAPABILITY-TRIAL.md) specifies the new default-disabled
-product-session bridge, scoped client revocation, key lifecycle and narrower
-production trial. [MCP-OAUTH.md](MCP-OAUTH.md) documents the default-disabled
-standards-based OAuth layer and its remaining live verification gates. Its policy supersedes the general local-preview budget/retention
-below when APP_MODE=production. The full capability backend is not deployed.
-A physically separate models-only staging entry is active; see [STAGING.md](STAGING.md)
-for its limited routes, identity profile, resources and verification limits.
+The full Hub has been live at `mcp.vocs.io` since 2026-11-24 ([PRODUCTION.md](PRODUCTION.md)), with:
+- the account's own daily budget, approval and retention limits
+- lasting OAuth connections with D1 revocation
+- a live price gate
+
+[CAPABILITY-TRIAL.md](CAPABILITY-TRIAL.md) records the earlier one-request trial design. A
+physically separate models-only staging entry stays active; see [STAGING.md](STAGING.md).
 
 ## Trust boundaries
 
@@ -26,7 +26,7 @@ Synchronous SQLite transaction reserves budget and moves approved requests to ru
 
 The provider adapter's only live URL is OpenRouter's fixed HTTPS speech endpoint; redirects are rejected. Only a reviewed model/voice and MP3 output are allowed. Text is bounded in UTF-8 bytes, response is bounded to 8 MiB, timeout is 25 seconds, no automatic retries or fallback. Arbitrary URLs, model IDs, provider options, uploads and reference voice cloning are not exposed.
 
-The $0.10 reservation is not an upstream cap. Price changes and unknown outcomes may create charges beyond estimates. Before enabling live traffic: revalidate supported models/voices and prices, implement actual-cost reconciliation using X-Generation-Id and GET /api/v1/generation, verify provider-key spend limits, and test low-credit/failure behavior. PRICE_VERIFIED_UNTIL must be a reviewed timestamp no more than 24 hours ahead; it is a manual freshness gate, not automated pricing validation.
+The $0.10 reservation is not an upstream cap. Price changes and unknown outcomes may create charges beyond estimates. Before enabling live traffic: revalidate supported models/voices and prices, implement actual-cost reconciliation using X-Generation-Id and GET /api/v1/generation, verify provider-key spend limits, and test low-credit/failure behavior. Before each reservation, the live price gate reads OpenRouter's endpoint list for the model. It admits nothing unless every endpoint has no output charge and a worst-case 2,000-byte input within the $0.10 reservation. The gate fails closed on any read or parse problem, and a passing check lasts an hour per account. Actual-cost reconciliation is still not implemented.
 
 ## Storage and deletion
 
@@ -42,7 +42,17 @@ OpenRouter receives text and the user's key on a live call. ZDR and data_collect
 
 Cloudflare request logs/traces are disabled in the checked-in preview to avoid implicit IP/URL collection and accidental credential/content capture. This intentionally differs from generic Workers defaults. Before production, explicitly configure scrubbed, sampled operational counters with retention controls. Never record Authorization/Cf-Access headers, keys, text, audio, raw provider error bodies, URLs with tokens, or full request/response bodies. Dashboard local status is the only operational view today.
 
-## Launch checklist (not done)
+## Launch checklist
+
+Done for the 2026-11-24 production launch:
+- private R2 with a 2-day lifecycle and no r2.dev URL
+- HSTS
+- the live price gate
+- sign-in return for OAuth consent
+- refresh rotation with D1 revocation
+- explicit key-storage and transmission consent on the dashboard
+
+The items below remain open.
 
 - Verify real GitHub → Vocs Login → product session and two-account isolation. Google remains deferred. OAuth library/discovery/PKCE/consent/scopes/revocation have local coverage, not production qualification.
 - Verify CIMD/private_key_jwt clients, SDK behavior in real clients, browser login restart UX, cross-region revocation and HSTS. Review library warning output before enabling any logs.

@@ -5,7 +5,7 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 const response = (data, ok = true) => ({ ok, json: async () => data });
 const status = (extra = {}) => ({
   mode: "live",
-  liveTrial: true,
+  production: true,
   clientAccess: true,
   keyConnected: false,
   keyConsent: null,
@@ -103,7 +103,7 @@ async function issue(h) {
 }
 {
   const h = await start(
-    status({ mode: "demo-tone", liveTrial: false, clientAccess: false }),
+    status({ mode: "demo-tone", production: false, clientAccess: false }),
   );
   assert.ok(h.elements.key.disabled);
   assert.ok(h.elements["save-key"].disabled);
@@ -121,9 +121,9 @@ async function issue(h) {
     false,
     "Production disabled-provider mode can save keys",
   );
-  assert.equal(h.elements.budget.max, "0.10");
-  assert.ok(h.elements.approval.disabled);
-  assert.ok(h.elements.retention.disabled);
+  // Production limits are the account's own: approval and retention stay editable.
+  assert.equal(h.elements.approval.disabled, false);
+  assert.equal(h.elements.retention.disabled, false);
   h.elements.key.value = "synthetic";
   submit(h, "keys");
   assert.equal(h.calls.length, 2);
@@ -148,10 +148,10 @@ async function issue(h) {
 }
 {
   const h = await start();
-  h.elements.text.value = "😀".repeat(76);
+  h.elements.text.value = "😀".repeat(501);
   submit(h, "speech");
   await tick();
-  assert.match(h.elements.notice.textContent, /300 UTF-8/);
+  assert.match(h.elements.notice.textContent, /2,000 UTF-8/);
   submit(h, "client-form");
   assert.equal(h.calls.length, 2);
   await issue(h);
@@ -290,5 +290,5 @@ assert.doesNotMatch(script, /localStorage|sessionStorage|clipboard|console\./);
 }
 
 console.log(
-  "Dashboard fixture checks passed: key consent, production locks, repeated requests, errors, manual and OAuth revocation, hidden/navigation stale responses, token expiry, and unsaved edits.",
+  "Dashboard fixture checks passed: key consent, production limits, repeated requests, errors, manual and OAuth revocation, hidden/navigation stale responses, token expiry, and unsaved edits.",
 );

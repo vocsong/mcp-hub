@@ -2,7 +2,7 @@ import { env } from "cloudflare:test";
 import { beforeEach, afterEach, it, expect, vi } from "vitest";
 import { generateKeyPair, exportJWK, SignJWT } from "jose";
 import { identity, requestDigest } from "../src/security";
-import { synthesize } from "../src/provider";
+import { synthesize, verifyLivePrice, PRICE_URL } from "../src/provider";
 import type { Env } from "../src/types";
 beforeEach(() => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
@@ -64,18 +64,36 @@ it("HMAC fingerprints are tenant-bound and not raw content hashes", async () => 
     await requestDigest("hello", "bob", env as Env),
   );
 });
-it("live provider fails closed without a fresh price review", async () => {
-  await expect(
-    synthesize(
-      {
-        text: "hello",
-        voice: "en_paul_neutral",
-        requestId: crypto.randomUUID(),
-      },
-      "test-not-secret",
-      { ...e, LIVE_PROVIDER: "enabled" },
-    ),
-  ).rejects.toThrow("price_review_required");
+const quote = (endpoints: unknown, id = "mistralai/voxtral-mini-tts-2603") =>
+  Response.json({ data: { id, endpoints } });
+it("live price gate reads only the fixed model endpoint list, without redirects", async () => {
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    expect(String(url)).toBe(PRICE_URL);
+    expect(init?.redirect).toBe("manual");
+    return quote([
+      { pricing: { prompt: "0.000016", completion: "0" } },
+      { pricing: { prompt: "0.00002", completion: "0", request: "0.001" } },
+    ]);
+  });
+  await expect(verifyLivePrice()).resolves.toBeUndefined();
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+it.each([
+  ["any endpoint over the reservation", quote([{ pricing: { prompt: "0.000016" } }, { pricing: { prompt: "0.00006" } }])],
+  ["charged output", quote([{ pricing: { prompt: "0.000016", completion: "0.000001" } }])],
+  ["a non-numeric price", quote([{ pricing: { prompt: "free" } }])],
+  ["a negative price", quote([{ pricing: { prompt: "-1" } }])],
+  ["another model", quote([{ pricing: { prompt: "0.000016" } }], "other/model")],
+  ["no endpoints", quote([])],
+  ["a redirect", new Response(null, { status: 302, headers: { Location: "https://evil.test" } })],
+  ["an error status", new Response("{}", { status: 500 })],
+  ["invalid JSON", new Response("not json")],
+])("live price gate fails closed on %s", async (_case, answer) => {
+  vi.mocked(fetch).mockResolvedValue(answer as Response);
+  await expect(verifyLivePrice()).rejects.toThrow("price_review_required");
+});
+it("live price gate fails closed when OpenRouter is unreachable", async () => {
+  await expect(verifyLivePrice()).rejects.toThrow("price_review_required");
 });
 it("live speech uses only fixed endpoint, model and privacy controls, returning bounded raw audio", async () => {
   vi.mocked(fetch).mockImplementation(async (url, init) => {
@@ -93,7 +111,6 @@ it("live speech uses only fixed endpoint, model and privacy controls, returning 
     {
       ...e,
       LIVE_PROVIDER: "enabled",
-      PRICE_VERIFIED_UNTIL: new Date(Date.now() + 3600000).toISOString(),
     },
   );
   expect(new TextDecoder().decode(audio.bytes)).toBe("audio");
@@ -120,7 +137,6 @@ it.each([301, 302, 303, 307, 308])(
         {
           ...e,
           LIVE_PROVIDER: "enabled",
-          PRICE_VERIFIED_UNTIL: new Date(Date.now() + 3600000).toISOString(),
         },
       ),
     ).rejects.toThrow("provider_outcome_uncertain");

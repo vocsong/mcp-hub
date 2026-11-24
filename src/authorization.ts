@@ -195,14 +195,17 @@ export async function readProductIdentity(
   if (path === "/openrouter") throw new Fault("authentication_required", 401);
   const { session, grants, profile } = await browser(req, env);
   const allowed = capabilityScopes(profile);
+  // Mutations need the live product session (30 minutes, within 8 hours of the Vocs Login
+  // sign-in) plus the exact-Origin and intent-header checks of the dashboard API. Vocs Login
+  // cannot force a re-authentication, so a five-minute source freshness rule would lock out
+  // anyone whose Vocs session is older than that.
   if (
     !["GET", "HEAD"].includes(req.method) &&
     !(
       req.method === "DELETE" &&
       (path === "/api/key" || path.startsWith("/api/audio/"))
     ) &&
-    (session.authenticated_at <= Date.now() - MAX_AGE ||
-      session.authenticated_at > Date.now() + 5000)
+    session.authenticated_at > Date.now() + 5000
   )
     throw new Fault("fresh_authentication_required", 401);
   return {

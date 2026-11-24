@@ -1,5 +1,9 @@
 # Scoped OpenRouter capability trial (disabled)
 
+> **Superseded on 2026-11-24.** Production replaced this disabled one-request trial with
+> the account's own daily budget, approval and retention limits, a live price gate and lasting
+> OAuth connections. See [PRODUCTION.md](PRODUCTION.md). This page records the trial design.
+
 ## Status and boundaries
 
 This phase is source and local-test work only. No deployment, capability grant,

@@ -1,4 +1,9 @@
-# MCP OAuth trial and isolated staging
+# MCP OAuth
+
+> **Live in production since 2026-11-24.** The current lifetimes, lasting connections and
+> revocation model are in [PRODUCTION.md](PRODUCTION.md#authorization-model). The sections below
+> record the original contract and evidence. Where they describe five-minute grants with no
+> refresh token, production replaced that with the model in PRODUCTION.md.
 
 ## Scope and evidence
 
@@ -28,8 +33,8 @@ used. The production identity-only preview remains unchanged.
   still be permitted to the authenticated account.
 - Token and RFC 7009 revocation endpoint: `/oauth/token`, as advertised by the
   official library. A revocation form sends `token` without `grant_type`.
-- Authorization code only, S256 PKCE for every client. Challenge and verifier
-  syntax are validated. No implicit grant, refresh token or token exchange grant.
+- Authorization code plus rotating refresh tokens, S256 PKCE for every client. Challenge
+  and verifier syntax are validated. No implicit grant and no token exchange grant.
 - Baseline scope is `models:read`. Speech additionally requires `speech:write`;
   authenticated audio requires `audio:read`. Insufficient scope returns a 403
   `WWW-Authenticate` challenge with the needed scopes and resource metadata.
@@ -71,10 +76,10 @@ capability by itself. The consent page binds the displayed client, exact request
 resource/scopes, product session and browser transaction. Switching accounts
 between displaying and approving consent is rejected.
 
-An anonymous authorization request shows a safe link to `/login`. After login the
-user must restart the connection from the MCP client. The implementation does not
-add an arbitrary `returnTo` parameter or silently resume a stale consent. This
-restart UX needs verification in the actual clients before activation.
+An anonymous authorization request shows a safe link to `/login` and sets a
+10-minute `__Host-mcp.return` cookie. The cookie holds only that same-origin
+`/oauth/authorize?…` request, and the login callback resumes it once. No other
+destination is accepted, and consent is shown afresh, never silently approved.
 
 ## Primary-consistent authorization and revocation
 
@@ -90,8 +95,9 @@ KV provides globally atomic single-use grants or immediate revocation:
 - Code exchange atomically marks the D1 grant exchanged once after the library
   validates the code and PKCE. Failed or uncertain exchanges require restarting;
   they do not receive an automatic retry that could mint another token.
-- A hash of each issued access token is registered against the D1 grant and client
-  before returning it. Resource validation requires that registry plus the
+- A hash of each issued access and refresh token is registered
+  (`hub_oauth_credential`) against the lasting D1 connection and client before
+  returning it. Resource validation requires that registry plus the
   library token validation. Unregistered tokens cannot be used after a partial
   issuance failure.
 - Explicit revocation resolves the token hash on the primary, so a regional KV
@@ -99,18 +105,16 @@ KV provides globally atomic single-use grants or immediate revocation:
   and authentication are checked before a D1 tombstone is written. Browser grant
   revocation is owner-bound and does not depend on KV propagation.
 - Every request rechecks the local product session, principal suspension, current
-  operator scopes, resource, client, grant status and source-authentication age.
-  Logout deletes the source session and cascades its grants. Local permission
-  removal and revocation block later requests even while KV still has a token.
+  operator scopes, resource, client and connection status. A connection does not
+  depend on the browser session after the code exchange, so signing out of the
+  browser does not disconnect clients. Local permission removal, principal
+  suspension and revocation block later requests even while KV still has a token.
 
-Access expires at most five minutes after **source authentication**, not five
-minutes after each token exchange. Issuance requires at least 60 seconds remaining
-because KV TTL has a platform minimum. Product browser reads can last 30 minutes.
-There is no upstream Vocs Login logout/revocation backchannel. A source logout may
-therefore remain usable locally for the remainder of that five-minute client
-window; re-entering product login does not necessarily refresh source authentication.
-Already dispatched work may finish. These are explicit residual risks, not a
-claim of immediate global logout or persistent client access.
+Access tokens last 15 minutes. Refresh tokens rotate on every use, and a connection ends
+30 days after its code exchange. There is no upstream Vocs Login logout/revocation
+backchannel, so signing out of Vocs Login ends neither the Hub product session (30 minutes
+at most) nor connected clients. Revoke clients on the dashboard, or have an operator
+suspend the principal. Already dispatched work may finish.
 
 ## Data, cleanup and origin rules
 

@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { z } from "zod";
 import { requestDigest, seal, unseal } from "./security";
-import { synthesize, validateLiveProvider } from "./provider";
+import { synthesize, verifyLivePrice } from "./provider";
 import {
   defaults,
   Fault,
@@ -61,15 +61,17 @@ export class Tenant extends DurableObject<Env> {
       .toArray()
       .map((r) => JSON.parse(r.value) as Job);
   }
+  /** The account's own limits; policySchema bounds them (at most $10 a day). */
   private policy() {
-    const configured = this.get<Policy>("policy") ?? defaults;
-    return this.env.APP_MODE === "production"
-      ? {
-          dailyMicros: Math.min(configured.dailyMicros, RESERVATION),
-          approvalRequired: true,
-          retentionHours: 1,
-        }
-      : configured;
+    return this.get<Policy>("policy") ?? defaults;
+  }
+  /** In-memory only: a passed live price check admits dispatch for an hour. */
+  private priceCheckedUntil = 0;
+  private async livePriceGate() {
+    if (this.env.LIVE_PROVIDER !== "enabled" || Date.now() < this.priceCheckedUntil)
+      return;
+    await verifyLivePrice();
+    this.priceCheckedUntil = Date.now() + 3_600_000;
   }
   async status() {
     return {
@@ -81,9 +83,8 @@ export class Tenant extends DurableObject<Env> {
             version: 1,
           }
         : null,
-      liveTrial: this.env.APP_MODE === "production",
-      trialReserved: this.get<number>("trialReserved") ?? 0,
       model: MODEL,
+      production: this.env.APP_MODE === "production",
       mode: this.env.LIVE_PROVIDER === "enabled" ? "live" : "demo-tone",
       jobs: this.jobs().map(({ digest, ...job }) => job),
       reservedToday:
@@ -92,13 +93,6 @@ export class Tenant extends DurableObject<Env> {
   }
   async configurePolicy(value: unknown) {
     const p = policySchema.parse(value);
-    if (
-      this.env.APP_MODE === "production" &&
-      (p.dailyMicros > RESERVATION ||
-        !p.approvalRequired ||
-        p.retentionHours !== 1)
-    )
-      throw new Fault("trial_policy_required", 400);
     this.put("policy", p);
     return p;
   }
@@ -163,11 +157,8 @@ export class Tenant extends DurableObject<Env> {
       this.env.LIVE_PROVIDER !== "enabled"
     )
       throw new Fault("live_provider_disabled", 503);
-    if (
-      this.env.APP_MODE === "production" &&
-      new TextEncoder().encode(input.text).length > 300
-    )
-      throw new Fault("trial_text_too_long", 400);
+    // Before anything is reserved: an unreadable or too-high live price admits nothing.
+    await this.livePriceGate();
     const hash = await requestDigest(
       JSON.stringify({ text: input.text, voice: input.voice, model: MODEL }),
       tenant,
@@ -208,24 +199,18 @@ export class Tenant extends DurableObject<Env> {
         return { dispatch: false, job };
       }
       if (job.status === "pending") return { dispatch: false, job };
-      if (
-        this.env.APP_MODE === "production" &&
-        (this.get<number>("trialReserved") ?? 0) + job.reserve > RESERVATION
-      )
-        throw new Fault("trial_budget_exhausted", 429);
       const day = "usage:" + new Date(now).toISOString().slice(0, 10),
         used = this.get<number>(day) ?? 0;
       if (used + job.reserve > this.policy().dailyMicros)
         throw new Fault("daily_budget_exceeded", 429);
       if (this.env.LIVE_PROVIDER === "enabled" && !this.get("key"))
         throw new Fault("provider_key_required", 409);
-      if (this.env.LIVE_PROVIDER === "enabled") validateLiveProvider(this.env);
+      if (
+        this.env.LIVE_PROVIDER === "enabled" &&
+        Date.now() >= this.priceCheckedUntil
+      )
+        throw new Fault("price_review_required", 503);
       this.put(day, used + job.reserve);
-      if (this.env.APP_MODE === "production")
-        this.put(
-          "trialReserved",
-          (this.get<number>("trialReserved") ?? 0) + job.reserve,
-        );
       job.status = "running";
       this.put(key, job);
       return { dispatch: true, job };

@@ -1,5 +1,8 @@
 # Isolated read-only staging
 
+> **Note, 2026-11-24.** Staging runs the same OAuth code as production, including lasting
+> connections with rotating refresh tokens and migration 0004, but stays limited to `models:read`.
+
 Status: models-only staging is deployed. Separate product D1 and OAuth KV were
 created, product migrations applied there, and the exact public callback
 registered in the existing staging identity service. No account permission has

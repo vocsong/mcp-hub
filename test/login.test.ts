@@ -11,6 +11,7 @@ import {
 import {
   handleLogin,
   cleanupLogin,
+  returnCookie,
   VOCS_ISSUER,
   PRODUCT_CLIENT,
   type LoginEnv,
@@ -120,6 +121,40 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 describe("shared Vocs Login", () => {
+  it("resumes only a same-origin OAuth authorization request after sign-in", async () => {
+    const target = "/oauth/authorize?client_id=c&state=s&scope=models%3Aread";
+    const resume = returnCookie(target)!.split(";")[0];
+    const flow = await start();
+    mockIdentity();
+    const done = await run(
+      callbackRequest({ ...flow, cookie: flow.cookie + "; " + resume }),
+    );
+    expect(done.status).toBe(303);
+    expect(done.headers.get("Location")).toBe(target);
+    // The return is single-use: the callback clears it.
+    expect(done.headers.getSetCookie()).toContain(
+      "__Host-mcp.return=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0",
+    );
+    for (const other of [
+      "/account",
+      "https://evil.test/oauth/authorize?x=1",
+      "//evil.test/oauth/authorize?x=1",
+      "/oauth/authorize",
+      "/oauth/authorize?x=1 y",
+      "/oauth/authorize?" + "x".repeat(2100),
+    ])
+      expect(returnCookie(other)).toBeNull();
+    // A forged cookie naming anywhere else falls back to the account page.
+    const forged =
+      "__Host-mcp.return=" +
+      btoa("https://evil.test/").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    const again = await start();
+    mockIdentity();
+    const safe = await run(
+      callbackRequest({ ...again, cookie: again.cookie + "; " + forged }),
+    );
+    expect(safe.headers.get("Location")).toBe("/account");
+  });
   it("cancel/logout revokes a committed callback whose cookie has not arrived", async () => {
     for (const path of ["/login/cancel", "/login/logout"]) {
       const flow = await start();
