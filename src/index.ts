@@ -15,6 +15,7 @@ import { identity, boundedBody } from "./security";
 import { Tenant, speechSchema } from "./tenant";
 import { dashboard, script } from "./dashboard";
 import { serveUiAsset, uiCss } from "./ui/assets";
+import { isVocsCodePath } from "./vocs-code";
 import {
   Fault,
   MAX_INPUT_BYTES,
@@ -267,6 +268,9 @@ const worker = {
     ctx?: ExecutionContext,
   ): Promise<Response> {
     try {
+      // Discovery is staging-entry-only, regardless of this entry's bindings.
+      if (isVocsCodePath(new URL(req.url).pathname))
+        return json({ error: "not_found" }, 404);
       // Staging must use the separate entry with no tenant/provider execution paths.
       if (env.LOGIN_PROFILE === "staging")
         throw new Fault("staging_entry_required", 503);
@@ -341,7 +345,10 @@ const worker = {
 /** The production host is HTTPS-only for a year: this host only, since includeSubDomains
  * or preload would bind the whole zone. */
 function secure(response: Response, env: Env): Response {
-  if (env.PUBLIC_ORIGIN !== PRODUCTION_LOGIN.origin || env.APP_MODE !== "production")
+  if (
+    env.PUBLIC_ORIGIN !== PRODUCTION_LOGIN.origin ||
+    env.APP_MODE !== "production"
+  )
     return response;
   const result = new Response(response.body, response);
   result.headers.set("Strict-Transport-Security", "max-age=31536000");
