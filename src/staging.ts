@@ -14,7 +14,8 @@ import { serveUiAsset } from "./ui/assets";
 import { focusPage, requester } from "./ui/shell";
 import { Fault, MODEL, type Identity } from "./types";
 import { withNoTransform } from "./no-transform";
-export interface StagingEnv extends OAuthEnv, NativeCatalogEnv {
+import { handleVocsCode, isVocsCodePath, type VocsCodeEnv } from "./vocs-code";
+export interface StagingEnv extends OAuthEnv, NativeCatalogEnv, VocsCodeEnv {
   STAGING_ENABLED?: string;
   LIVE_PROVIDER?: string;
 }
@@ -132,9 +133,14 @@ export default {
     ctx: ExecutionContext,
   ): Promise<Response> {
     try {
-      if (new URL(request.url).origin !== STAGING_LOGIN.origin)
+      const url = new URL(request.url);
+      const path = url.pathname;
+      // Reserve the discovery namespaces before the OpenRouter OAuth matcher.
+      const discovery = isVocsCodePath(path);
+      if (discovery && env.VOCS_CODE_DISCOVERY_ENABLED !== "true")
+        return json({ error: "not_found" }, 404);
+      if (url.origin !== STAGING_LOGIN.origin)
         return json({ error: "invalid_host" }, 403);
-      const path = new URL(request.url).pathname;
       const enabled = ready(env);
       if (path === "/health" && request.method === "GET")
         return json({
@@ -143,6 +149,8 @@ export default {
           audio: false,
         });
       if (!enabled) return json({ error: "staging_not_enabled" }, 503);
+      if (discovery)
+        return secureResponse(await handleVocsCode(request, url, env));
       // Shared Vocs UI stylesheet, fonts and favicon: static, GET/HEAD only.
       const ui = serveUiAsset(request);
       if (ui) return secureResponse(ui);

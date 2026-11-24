@@ -74,20 +74,31 @@ export async function identity(req: Request, env: Env): Promise<Identity> {
 export async function boundedBody(
   req: Request,
   max = 16384,
-): Promise<Uint8Array> {
+  timeoutMs?: number,
+): Promise<Uint8Array<ArrayBuffer>> {
   const reader = req.body?.getReader();
   if (!reader) return new Uint8Array();
   const chunks: Uint8Array[] = [];
   let length = 0;
+  let timedOut = false;
+  const timer =
+    timeoutMs === undefined
+      ? undefined
+      : setTimeout(() => {
+          timedOut = true;
+          void reader.cancel().catch(() => undefined);
+        }, timeoutMs);
   try {
     while (true) {
       const { value, done } = await reader.read();
+      if (timedOut) throw new Fault("request_timeout", 408);
       if (done) break;
       length += value.length;
       if (length > max) throw new Fault("body_too_large", 413);
       chunks.push(value);
     }
   } finally {
+    clearTimeout(timer);
     await reader.cancel();
   }
   const out = new Uint8Array(length);
