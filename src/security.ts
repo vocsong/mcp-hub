@@ -72,11 +72,11 @@ export async function identity(req: Request, env: Env): Promise<Identity> {
   }
 }
 export async function boundedBody(
-  req: Request,
+  source: Pick<Request, "body">,
   max = 16384,
   timeoutMs?: number,
 ): Promise<Uint8Array<ArrayBuffer>> {
-  const reader = req.body?.getReader();
+  const reader = source.body?.getReader();
   if (!reader) return new Uint8Array();
   const chunks: Uint8Array[] = [];
   let length = 0;

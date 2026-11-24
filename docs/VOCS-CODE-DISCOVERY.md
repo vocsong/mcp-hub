@@ -31,8 +31,10 @@ enabled but unready or unbound deployment yields 503. Production always returns
   from dispatch. The relay must enforce that deadline and the discovery scope.
 - The Hub does not log or cache the exchange. It rebuilds responses with
   restricted headers, preserving successful MCP responses and expected JSON
-  400/429 errors. Only a bounded decimal `Retry-After` on a 429 is forwarded.
-  Redirects, upgrades and unexpected relay failures become generic 502s.
+  400/429 errors. An empty MCP `202 Accepted` acknowledgment may arrive from a
+  binding as a zero-byte stream; return it without a body and reject any payload.
+  Only a bounded decimal `Retry-After` on a 429 is forwarded. Redirects, upgrades
+  and unexpected relay failures become generic 502s.
 
 ## Isolated OAuth authority
 
@@ -92,11 +94,14 @@ from an existing connector applies if ChatGPT displays a different one.
 requires RFC 9207 issuer identification. The advertised issuer, protected-resource
 `authorization_servers` entry, and `iss` on approval and denial redirects all
 use the exact staging `/vocs-code` URL, not the origin-only OpenRouter issuer.
-The local test uses a synthetic public client with the observed HTTPS callback
-and never follows it. It does not prove ChatGPT can discover this path-based
-issuer, accept the callback, or send `resource` on both exchange and refresh.
-Verify those with the real client before expanding the rollout. The existing
-models-only Dots connection used CIMD and does not qualify this OAuth flow.
+The first one-client staging pilot confirmed the real ChatGPT path-based issuer,
+callback, and code exchange with `control:discover`. It did not discover tools:
+ChatGPT showed a connected account but an empty tool catalog, and the dot could
+not call `computers_list`. The offline SDK test reproduced a `502` on
+`notifications/initialized`, before tool listing. The pilot connection was
+revoked and the staging gateway rolled back. Recheck live tool discovery and
+refresh with no desktop grants before any two-desktop trial. The models-only
+Dots connection uses separate OAuth and does not qualify this flow.
 
 ## Local cross-Worker check
 
@@ -111,6 +116,6 @@ two authenticated simulated hosts and rejection of non-discovery tools.
 For the OAuth path, run `npm run build:staging`, `npm run build:vocs-code-oauth`,
 then `node scripts/check-vocs-code-oauth.mjs dist-staging/staging.js dist-vocs-code-oauth/entry.js`.
 Pass the local relay bundle as an optional third argument to exercise both real
-bindings. This uses synthetic identities and local SQLite/D1 only. The public
-staging OAuth flow, real Dots/Muse callbacks, and two physical computers still
-need qualification and a separate rollout decision.
+bindings, including an MCP SDK handshake, tool listing and an empty computer
+list with an issued public-client token. The fixture uses synthetic identities
+and local SQLite/D1 and never follows the ChatGPT callback.

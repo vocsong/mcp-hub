@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { Log, LogLevel, Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { unstable_splitSqlQuery as splitSql } from "wrangler";
 
@@ -864,6 +866,69 @@ try {
     "ChatGPT public-client code exchange",
   );
   await allowedDiscovery(chatGptGrant.access_token, "ChatGPT tools discovery");
+  if (relayBundle) {
+    // The live connector may redeem its code yet import no tools. Exercise the
+    // real SDK handshake (including notifications/initialized), not just tools/list.
+    phase =
+      "SDK discovery handshake with a public-client grant and compiled relay";
+    const sdk = new Client({ name: "offline-discovery", version: "1.0.0" });
+    const transport = new StreamableHTTPClientTransport(new URL(resource), {
+      requestInit: {
+        headers: { Authorization: `Bearer ${chatGptGrant.access_token}` },
+      },
+      fetch: async (url, init) => {
+        assert(String(url) === resource, "SDK attempted a non-fixture URL");
+        const response = await request(resource, init);
+        if (init?.method === "POST") {
+          const method = JSON.parse(init.body).method;
+          assert(
+            [
+              "initialize",
+              "notifications/initialized",
+              "tools/list",
+              "tools/call",
+            ].includes(method),
+            "unexpected SDK POST operation",
+          );
+          status(
+            response,
+            method === "notifications/initialized" ? 202 : 200,
+            `SDK ${method}`,
+          );
+        }
+        return response;
+      },
+    });
+    try {
+      await sdk.connect(transport);
+      assert(
+        sdk.getServerVersion()?.name === "vocs-code-discovery",
+        "wrong SDK server identity",
+      );
+      const listed = await sdk.listTools();
+      assert(
+        JSON.stringify(listed.tools.map((tool) => tool.name).sort()) ===
+          JSON.stringify(toolNames) &&
+          listed.tools.every((tool) => tool.annotations?.readOnlyHint === true),
+        "SDK did not discover exactly the five read-only tools",
+      );
+      const result = await sdk.callTool({
+        name: "computers_list",
+        arguments: {},
+      });
+      const content = result.content;
+      assert(
+        !result.isError &&
+          content?.length === 1 &&
+          content[0].type === "text" &&
+          JSON.stringify(JSON.parse(content[0].text)) === '{"computers":[]}',
+        "SDK did not return an empty computer list",
+      );
+    } finally {
+      await sdk.close();
+    }
+  }
+  phase = "ChatGPT public-client refresh and revocation";
   const chatGptRefresh = await credentials(
     await refresh(chatGptGrant.refresh_token, chatGptClient.id),
     "ChatGPT public-client refresh",

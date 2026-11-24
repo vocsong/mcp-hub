@@ -624,7 +624,35 @@ describe("discovery authorization and relay", () => {
     }
     discover.mockRejectedValueOnce(new Error("private relay error"));
     expect((await call(config, resourcePath, post())).status).toBe(502);
-    discover.mockResolvedValueOnce(new Response(null, { status: 202 }));
-    expect((await call(config, resourcePath, post())).status).toBe(202);
+  });
+
+  it("returns a bodyless MCP acknowledgment even when the relay carries an empty stream", async () => {
+    const { config, discover } = bindings();
+    const initialized = post(
+      '{"jsonrpc":"2.0","method":"notifications/initialized"}',
+    );
+    for (const body of [
+      null,
+      new ReadableStream({ start: (controller) => controller.close() }),
+    ]) {
+      discover.mockResolvedValueOnce(
+        new Response(body, {
+          status: 202,
+          headers: { "X-Private": "upstream" },
+        }),
+      );
+      const response = await call(config, resourcePath, initialized);
+      expect(response.status).toBe(202);
+      expect(response.body).toBeNull();
+      expect(response.headers.get("Content-Type")).toBeNull();
+      expect(response.headers.get("X-Private")).toBeNull();
+      expect(response.headers.get("Cache-Control")).toBe("no-store");
+    }
+    discover.mockResolvedValueOnce(
+      Response.json({ private: true }, { status: 202 }),
+    );
+    const rejected = await call(config, resourcePath, initialized);
+    expect(rejected.status).toBe(502);
+    expect(await rejected.json()).toEqual({ error: "discovery_relay_failed" });
   });
 });

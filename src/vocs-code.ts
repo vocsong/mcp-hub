@@ -266,10 +266,16 @@ export async function handleVocsCode(
       upstream.headers.has("Upgrade") ||
       upstream.headers.has("Location") ||
       !identityEncoding(upstream.headers) ||
-      (upstream.body && !mcpType)
+      (status !== 202 && upstream.body && !mcpType)
     ) {
       void upstream.body?.cancel().catch(() => {});
       return error("discovery_relay_failed", 502);
+    }
+    if (status === 202) {
+      // An empty MCP acknowledgment can arrive from the relay as a zero-byte stream.
+      // Accept no payload bytes, and return a genuinely bodyless response to the client.
+      await boundedBody(upstream, 0, bodyTimeoutMs);
+      return new Response(null, { status, headers: safeHeaders });
     }
     const outgoing = new Headers(safeHeaders);
     if (mcpType) outgoing.set("Content-Type", type);
