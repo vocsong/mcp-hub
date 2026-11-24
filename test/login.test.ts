@@ -16,6 +16,7 @@ import {
   PRODUCT_CLIENT,
   type LoginEnv,
 } from "../src/login/worker";
+import { STAGING_LOGIN } from "../src/login/profile";
 import preview from "../src/preview-login";
 import { identity } from "../src/security";
 import type { Env } from "../src/types";
@@ -154,6 +155,29 @@ describe("shared Vocs Login", () => {
       callbackRequest({ ...again, cookie: again.cookie + "; " + forged }),
     );
     expect(safe.headers.get("Location")).toBe("/account");
+  });
+  it("returns to discovery consent after staging sign-in, but never in production", async () => {
+    const target = "/vocs-code/oauth/authorize?client_id=fixture&state=local";
+    expect(returnCookie(target)).toBeNull();
+    const cookie = returnCookie(target, "staging")!.split(";")[0];
+    const production = await start();
+    mockIdentity();
+    const prodResult = await run(callbackRequest({ ...production, cookie: production.cookie + "; " + cookie }));
+    expect(prodResult.headers.get("Location")).toBe("/account");
+
+    const staging = { ...cfg, LOGIN_PROFILE: "staging", PUBLIC_ORIGIN: STAGING_LOGIN.origin };
+    const begun = await run(new Request(STAGING_LOGIN.origin + "/login/start", {
+      method: "POST", body: "{}", headers: { Origin: STAGING_LOGIN.origin, "Content-Type": "application/json" },
+    }), staging);
+    expect(begun.status).toBe(200);
+    const state = new URL((await begun.json<{ url: string }>()).url).searchParams.get("state")!;
+    mockIdentity("staging-owner", { issuer: STAGING_LOGIN.issuer, audience: STAGING_LOGIN.clientId });
+    const params = new URLSearchParams({ code, state, iss: STAGING_LOGIN.issuer });
+    const done = await run(new Request(STAGING_LOGIN.origin + "/login/callback?" + params, {
+      headers: { Cookie: cookies(begun) + "; " + cookie },
+    }), staging);
+    expect(done.status).toBe(303);
+    expect(done.headers.get("Location")).toBe(target);
   });
   it("cancel/logout revokes a committed callback whose cookie has not arrived", async () => {
     for (const path of ["/login/cancel", "/login/logout"]) {

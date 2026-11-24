@@ -1,0 +1,20 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "vocs-code-discovery-authorization-staging",
+  "main": "src/vocs-code-oauth/entry.ts",
+  "compatibility_date": "2026-11-08",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "vars": { "VOCS_CODE_OAUTH_ENABLED": "false" },
+  // Template only: no routes, LOGIN_DB, VOCS_CODE_OAUTH_STATE, SQLite migration,
+  // consent secret or client registry. Local workerd fixtures bind ephemeral resources.
+  "observability": {
+    "enabled": false,
+    "redact_query_string": true,
+    "logs": { "enabled": false, "invocation_logs": false },
+    "traces": { "enabled": false },
+  },
+  "logpush": false,
+  "tail_consumers": [],
+}

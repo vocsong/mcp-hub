@@ -66,16 +66,17 @@ function base64url(value: Uint8Array): string {
 }
 const random = () => base64url(crypto.getRandomValues(new Uint8Array(32)));
 /** Only a same-origin OAuth authorization request may be resumed after sign-in. */
-function returnTarget(value: string): boolean {
+function returnTarget(value: string, profile?: LoginProfile["name"]): boolean {
   return (
-    value.startsWith("/oauth/authorize?") &&
+    (value.startsWith("/oauth/authorize?") ||
+      (profile === "staging" && value.startsWith("/vocs-code/oauth/authorize?"))) &&
     value.length <= 2048 &&
     !/[\s\\]/.test(value)
   );
 }
 /** Cookie that sends a completed sign-in back to `target`, or null if it is not resumable. */
-export function returnCookie(target: string): string | null {
-  return returnTarget(target)
+export function returnCookie(target: string, profile?: LoginProfile["name"]): string | null {
+  return returnTarget(target, profile)
     ? cookie(
         RETURN_COOKIE,
         base64url(new TextEncoder().encode(target)),
@@ -83,7 +84,7 @@ export function returnCookie(target: string): string | null {
       )
     : null;
 }
-function readReturn(request: Request): string | null {
+function readReturn(request: Request, profile: LoginProfile["name"]): string | null {
   const values = (request.headers.get("Cookie") || "")
     .split(";")
     .map((part) => part.trim())
@@ -96,7 +97,7 @@ function readReturn(request: Request): string | null {
       (c) => c.charCodeAt(0),
     );
     const target = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    return returnTarget(target) ? target : null;
+    return returnTarget(target, profile) ? target : null;
   } catch {
     return null;
   }
@@ -380,7 +381,7 @@ async function callback(
     ]);
     if (results[1].meta.changes !== 1) return failed();
     // An MCP client's authorization that sent the browser here resumes; otherwise the account.
-    const resume = readReturn(request);
+    const resume = readReturn(request, profile.name);
     const result = redirect(resume ?? "/account");
     result.headers.append("Set-Cookie", cookie(STATE_COOKIE, "", 0));
     if (resume) result.headers.append("Set-Cookie", cookie(RETURN_COOKIE, "", 0));

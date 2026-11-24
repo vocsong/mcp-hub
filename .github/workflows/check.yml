@@ -16,3 +16,5 @@ jobs:
       - run: npm run build
       - run: npm run check:preview
       - run: npm run build:staging
+      - run: npm run build:vocs-code-oauth
+      - run: node scripts/check-vocs-code-oauth.mjs dist-staging/staging.js dist-vocs-code-oauth/entry.js
