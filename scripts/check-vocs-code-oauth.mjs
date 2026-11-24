@@ -691,6 +691,28 @@ try {
     "disconnected refresh token",
   );
 
+  phase = "owner disconnect cancels pending consent";
+  const pending = await approve(owner, await consent(owner));
+  const pendingPage = await hub(connectionsPath, {
+    headers: { Cookie: owner.cookie },
+  });
+  status(pendingPage, 200, "pending connection page");
+  const pendingFields = hiddenFields(await pendingPage.text(), [
+    "client_id",
+    "grant_id",
+  ]);
+  status(
+    await form(connectionsPath, pendingFields, owner.cookie),
+    303,
+    "disconnect pending grant",
+  );
+  await rejected(
+    await tokenForm(pending),
+    400,
+    "invalid_grant",
+    "owner disconnect invalidates unexchanged code",
+  );
+
   phase = "logout before code redemption";
   const orphaned = await approve(other, await consent(other));
   const logout = await hub("/login/logout", {
@@ -746,6 +768,20 @@ try {
       error.message.includes("Vocs Code binding is immutable");
   }
   assert(immutable, "retired binding can be reactivated in place");
+  const removed = await db
+    .prepare("DELETE FROM hub_vocs_code_binding WHERE binding_id=?")
+    .bind(owner.bindingId)
+    .run();
+  assert.equal(removed.meta.changes, 1, "retired account row was removed");
+  await assert.rejects(
+    db
+      .prepare(
+        "INSERT INTO hub_vocs_code_binding(binding_id, issuer, subject, relay_account) VALUES (?,?,?,?)",
+      )
+      .bind(owner.bindingId, loginIssuer, owner.subject, account)
+      .run(),
+    /Vocs Code binding ID was already issued/,
+  );
   const replacement = await addMapping(db, owner.subject, account);
   assert(
     replacement !== owner.bindingId,

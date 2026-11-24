@@ -59,19 +59,24 @@ Do not use a production database or migrate the landing controller's grants here
 
 Vocs Login identifies the browser only. The optional migration in
 `migrations/vocs-code/` adds an explicit mapping from an enrolled staging subject to
-one relay account. Retiring a mapping is one-way; replacing it gives a new identity
-so old tokens do not reactivate. Consent shows the account and controller IDs for
-the independent desktop grant. The code exchange still requires that same browser
-session; a lasting grant can refresh after sign-out until separately revoked or expired.
-Tokens are for the exact `/vocs-code` audience; OpenRouter and the old landing issuer
-are not authorities for it.
+one relay account. Retiring a mapping is one-way. Allocated opaque mapping IDs
+remain reserved even after account data is deleted, so old tokens do not reactivate.
+Consent shows the account and controller IDs for the independent desktop grant.
+Code exchange must read the same live browser session. Sign-out prevents exchanges
+that have not passed that check, but one already in flight may finish. A lasting
+connection can also refresh after sign-out. Use **Disconnect** to revoke a pending
+code or a lasting connection, or retire the mapping to remove access for all of its
+clients. Tokens are for the exact `/vocs-code` audience; OpenRouter and the old
+landing issuer are not authorities for it.
 
 The per-client SQLite coordinator adapts the [landing lifecycle](https://github.com/vocsong/vocs.io/blob/c26eea5/code/worker/OAUTH-LIFECYCLE.md).
 It commits consent, code exchange, refresh and revocation against one durable
 revision, without a KV fallback. Access tokens are short lived; spent refresh reuse
 revokes the family, so a lost successful refresh response requires re-consent. Do
-not restore a historic OAuth database that could revive revoked authority. Neither
-authentication nor the OAuth scope can grant a project or enable a write tool.
+not restore a historic OAuth database that could revive revoked authority. If the
+staging login database is restored, leave discovery off and replace the OAuth
+namespace before re-enrolling clients so the restore cannot revive a grant.
+Neither authentication nor the OAuth scope can grant a project or enable a write tool.
 
 ## Local cross-Worker check
 

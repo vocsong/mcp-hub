@@ -466,15 +466,22 @@ export class AuthorizationCoordinator implements AuthorizationRpc {
         const summaries: Connection[] = [];
         for (const grant of items) {
           if (
-            grant.userId === userId &&
-            grant.clientId === client.id &&
-            GRANT_ID.test(grant.id) &&
-            grant.resource === RESOURCE &&
-            grant.expiresAt !== undefined &&
-            Number.isSafeInteger(grant.expiresAt) &&
-            grant.expiresAt > Date.now() / 1000
+            grant.userId !== userId ||
+            grant.clientId !== client.id ||
+            !GRANT_ID.test(grant.id) ||
+            grant.resource !== RESOURCE
           )
-            summaries.push({ id: grant.id, expiresAt: grant.expiresAt });
+            continue;
+          // A pending code also has a stored expiry even before the provider assigns
+          // a refresh-family deadline. Its owner must be able to disconnect it too.
+          const stored = env.OAUTH_KV.peek(`grant:${userId}:${grant.id}`);
+          if (!stored) continue;
+          const expiresAt = Math.min(
+            stored.expiresAt,
+            grant.expiresAt ?? stored.expiresAt,
+          );
+          if (Number.isSafeInteger(expiresAt) && expiresAt > Date.now() / 1000)
+            summaries.push({ id: grant.id, expiresAt });
         }
         return summaries;
       },
