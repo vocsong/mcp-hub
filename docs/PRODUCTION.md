@@ -119,4 +119,5 @@ wrangler.production.jsonc --command "…"`. Select aggregates. Never print email
 
 | Date (UTC) | Version | From | Change | Rollback |
 | --- | --- | --- | --- | --- |
-| 2026-11-24 | _pending_ | main | First real Hub: OAuth with lasting connections, live speech, dashboard; migrations 0002–0004; KV `vocs-mcp-oauth`, R2 `vocs-mcp-private-audio`, DO `Tenant`, secret `KEY_ENCRYPTION_KEY` | mock `f955bc0b`; D1 bookmark `000005c6-00000000-0000512d-21e255d1c68be6a99c07bff4f2234156` |
+| 2026-11-24 | `788285e9` | main `06f8d01` | First real Hub: OAuth with lasting connections, live speech, dashboard; migrations 0002–0004; KV `vocs-mcp-oauth`, R2 `vocs-mcp-private-audio` (2-day lifecycle), DO `Tenant`, secret `KEY_ENCRYPTION_KEY` (its `secret put` produced mock version `11a4449b`). Owner granted `speech:write` and `audio:read`. `check:production` passed; live DCR returned 201 | kill switches above; mock `11a4449b`; D1 bookmark `000005c6-00000000-0000512d-21e255d1c68be6a99c07bff4f2234156` |
+| 2026-11-24 | staging `d3eac376` | main `06f8d01` | Same code on `vocs-mcp-staging`; migration 0004 on `vocs-mcp-staging-login` | `34e6d3dc`; D1 bookmark `000004ae-00000000-0000512d-341c5249eec1a02d94df59809537445f` |
