@@ -34,12 +34,44 @@ enabled but unready or unbound deployment yields 503. Production always returns
   400/429 errors. Only a bounded decimal `Retry-After` on a 429 is forwarded.
   Redirects, upgrades and unexpected relay failures become generic 502s.
 
-`/.well-known/oauth-authorization-server/vocs-code` and OAuth/login subpaths are
-reserved and return 404; no issuer, login or OAuth proxy is implemented here.
-The existing Hub login, OpenRouter and account/catalog paths are not discovery
-authorities. A dedicated OAuth authority, isolated sign-in and verification
-with real clients must precede any activation. Synthetic issuers and binding
-fixtures are test-only, not part of a shipped environment.
+## Isolated OAuth authority
+
+`src/vocs-code-oauth/entry.ts` supplies the private `VocsCodeAuthorization` binding.
+Its default `fetch` never issues or validates credentials. On the staging Hub the
+binding serves only:
+
+| Path                                                | Purpose                                                                     |
+| --------------------------------------------------- | --------------------------------------------------------------------------- |
+| `/.well-known/oauth-authorization-server/vocs-code` | RFC 8414 path-issuer metadata                                               |
+| `/vocs-code/oauth/authorize`                        | Review, allow or deny consent using the existing staging Vocs Login session |
+| `/vocs-code/oauth/token`                            | S256 code exchange, refresh and RFC 7009 revocation                         |
+| `/vocs-code/connections`                            | List or disconnect the signed-in owner's own grants                         |
+
+Both Hub discovery and the private authority are off in checked-in configuration.
+The authority template at `wrangler.vocs-code-oauth.jsonc` has no public route,
+state binding, client registry, or secrets. It requires its own flag, staging login
+D1, a separate SQLite `DiscoveryAuthorization` namespace, a dedicated consent
+secret, and an explicit operator-supplied client registry of `{ id, name, redirectUri }`.
+Only named, preregistered public clients with an exact callback are accepted. There
+is no open registration or client-ID document fetch. Never reuse an old client ID
+with different registration data; use a new ID for callback or entitlement changes.
+Do not use a production database or migrate the landing controller's grants here.
+
+Vocs Login identifies the browser only. The optional migration in
+`migrations/vocs-code/` adds an explicit mapping from an enrolled staging subject to
+one relay account. Retiring a mapping is one-way; replacing it gives a new identity
+so old tokens do not reactivate. Consent shows the account and controller IDs for
+the independent desktop grant. The code exchange still requires that same browser
+session; a lasting grant can refresh after sign-out until separately revoked or expired.
+Tokens are for the exact `/vocs-code` audience; OpenRouter and the old landing issuer
+are not authorities for it.
+
+The per-client SQLite coordinator adapts the [landing lifecycle](https://github.com/vocsong/vocs.io/blob/c26eea5/code/worker/OAUTH-LIFECYCLE.md).
+It commits consent, code exchange, refresh and revocation against one durable
+revision, without a KV fallback. Access tokens are short lived; spent refresh reuse
+revokes the family, so a lost successful refresh response requires re-consent. Do
+not restore a historic OAuth database that could revive revoked authority. Neither
+authentication nor the OAuth scope can grant a project or enable a write tool.
 
 ## Local cross-Worker check
 
@@ -50,3 +82,10 @@ from this repo. It exercises both compiled Workers and the named service binding
 in local workerd. The fixture does not issue OAuth credentials, connect real
 clients or contact any live server. The Vocs Code relay suite separately covers
 two authenticated simulated hosts and rejection of non-discovery tools.
+
+For the OAuth path, run `npm run build:staging`, `npm run build:vocs-code-oauth`,
+then `node scripts/check-vocs-code-oauth.mjs dist-staging/staging.js dist-vocs-code-oauth/entry.js`.
+Pass the local relay bundle as an optional third argument to exercise both real
+bindings. This uses synthetic identities and local SQLite/D1 only. The public
+staging OAuth flow, real Dots/Muse callbacks, and two physical computers still
+need qualification and a separate rollout decision.

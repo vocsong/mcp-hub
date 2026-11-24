@@ -1,12 +1,23 @@
 import { z } from "zod";
 import { boundedBody } from "./security";
 import { Fault } from "./types";
+import {
+  ACCOUNT_ID,
+  AUTHORIZE_PATH,
+  CONNECTIONS_PATH,
+  DISCOVERY_SCOPE as discoveryScope,
+  ISSUER_METADATA_PATH as issuerMetadataPath,
+  RESOURCE_PATH as resourcePath,
+  TOKEN_PATH,
+} from "./vocs-code-oauth/config";
 
-const resourcePath = "/vocs-code";
 const metadataPath = "/.well-known/oauth-protected-resource" + resourcePath;
-const issuerMetadataPath =
-  "/.well-known/oauth-authorization-server" + resourcePath;
-const discoveryScope = "control:discover";
+const oauthPaths = new Set([
+  issuerMetadataPath,
+  AUTHORIZE_PATH,
+  TOKEN_PATH,
+  CONNECTIONS_PATH,
+]);
 const maxBody = 256 * 1024;
 const authorizationTimeoutMs = 5_000;
 const bodyTimeoutMs = 5_000;
@@ -22,7 +33,7 @@ const safeHeaders = {
 const proofSchema = z.object({
   resource: z.string(),
   // Keep the IDs in sync with the relay's shared controlPrincipalSchema.
-  accountId: z.string().regex(/^(vocs-v1|github:[1-9]\d{0,19})$/),
+  accountId: z.string().regex(ACCOUNT_ID),
   controllerId: z.string().uuid(),
   scopes: z.tuple([z.literal(discoveryScope)]),
   validUntil: z.number().int().positive(),
@@ -32,6 +43,7 @@ export type VocsCodePrincipal = Omit<z.infer<typeof proofSchema>, "resource">;
 type Authorization = {
   // Fresh exact-audience and liveness check. Returns null or {resource, ...principal}.
   authorize(token: string, resource: string): Promise<unknown>;
+  oauth?(request: Request): Promise<Response>;
 };
 
 export interface VocsCodeEnv {
@@ -109,12 +121,70 @@ export async function handleVocsCode(
   const { origin, pathname } = url;
   const resource = origin + resourcePath;
   const caller = request.headers.get("Origin");
+  const browserNavigation =
+    pathname === AUTHORIZE_PATH && request.method === "GET" && caller === null;
   if (
     (caller !== null && caller !== origin) ||
-    request.headers.get("Sec-Fetch-Site") === "cross-site"
+    (!browserNavigation &&
+      request.headers.get("Sec-Fetch-Site") === "cross-site")
   )
     return error("invalid_origin", 403);
-  // No authorization server, login or OAuth endpoint proxy in this checkpoint.
+  if (oauthPaths.has(pathname)) {
+    // Exact open routes only. The authority validates each method and browser identity;
+    // never proxy arbitrary URLs or fall back to the legacy OpenRouter issuer.
+    if (typeof auth.oauth !== "function") return error("not_found", 404);
+    if (
+      request.headers.has("Upgrade") ||
+      request.headers.has("Authorization") ||
+      request.headers.has("Cf-Access-Jwt-Assertion")
+    )
+      return error("invalid_request", 400);
+    const selected = new Headers();
+    for (const name of [
+      "Content-Type",
+      "Content-Encoding",
+      "Origin",
+      "Sec-Fetch-Site",
+      "Cookie",
+    ]) {
+      const value = request.headers.get(name);
+      if (value !== null) selected.set(name, value);
+    }
+    try {
+      const upstream = await auth.oauth(
+        new Request(request, { headers: selected, redirect: "manual" }),
+      );
+      if (
+        upstream.status < 200 ||
+        upstream.redirected ||
+        upstream.webSocket ||
+        upstream.headers.has("Upgrade")
+      ) {
+        void upstream.body?.cancel().catch(() => {});
+        return error("discovery_authority_unavailable", 503);
+      }
+      const headers = new Headers(safeHeaders);
+      for (const name of [
+        "Content-Type",
+        "Content-Security-Policy",
+        "Pragma",
+        "Referrer-Policy",
+        "Location",
+        "Allow",
+        "Retry-After",
+      ]) {
+        const value = upstream.headers.get(name);
+        if (value !== null) headers.set(name, value);
+      }
+      for (const cookie of upstream.headers.getSetCookie()) {
+        if (/^__Host-(?:oauth-consent-[a-f0-9]{16}|mcp\.return)=/.test(cookie))
+          headers.append("Set-Cookie", cookie);
+      }
+      return new Response(upstream.body, { status: upstream.status, headers });
+    } catch {
+      return error("discovery_authority_unavailable", 503);
+    }
+  }
   if (pathname !== metadataPath && pathname !== resourcePath)
     return error("not_found", 404);
   if (url.href !== origin + pathname) return error("invalid_request", 400);

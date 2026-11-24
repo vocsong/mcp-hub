@@ -24,7 +24,8 @@
     "check:dashboard-ui": "node scripts/check-dashboard-ui.mjs",
     "build:production": "wrangler deploy --dry-run --config wrangler.production.jsonc --outdir dist-production",
     "build:staging": "wrangler deploy --dry-run --minify --config wrangler.staging.jsonc --outdir dist-staging",
-    "build:staging:live": "wrangler deploy --dry-run --minify --config wrangler.staging.live.jsonc --outdir dist-staging"
+    "build:staging:live": "wrangler deploy --dry-run --minify --config wrangler.staging.live.jsonc --outdir dist-staging",
+    "build:vocs-code-oauth": "wrangler deploy --dry-run --config wrangler.vocs-code-oauth.jsonc --outdir dist-vocs-code-oauth"
   },
   "keywords": [],
   "author": "",

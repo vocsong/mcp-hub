@@ -197,6 +197,64 @@ describe("discovery entry isolation", () => {
     expect(discover).not.toHaveBeenCalled();
   });
 
+  it("proxies only the staged OAuth routes, allows an external consent launch but not a cross-site form", async () => {
+    const { config, authorize, discover } = bindings();
+    const oauth = vi.fn(async (_request: Request) => {
+      const response = new Response(null, {
+        status: 302,
+        headers: { Location: "https://example.test/oauth/callback" },
+      });
+      response.headers.append(
+        "Set-Cookie",
+        "__Host-oauth-consent-0123456789abcdef=opaque; Path=/; Secure; HttpOnly",
+      );
+      response.headers.append(
+        "Set-Cookie",
+        "__Host-mcp.session=not-for-this-route; Path=/; Secure; HttpOnly",
+      );
+      return response;
+    });
+    const staged = { ...config, VOCS_CODE_AUTHORIZATION: { authorize, oauth } };
+    const path = resourcePath + "/oauth/authorize";
+    const response = await call(staged, path + "?client_id=test", {
+      headers: {
+        "Sec-Fetch-Site": "cross-site",
+        Cookie: "session=synthetic",
+        "X-Account": "ignored",
+      },
+    });
+    expect(response.status).toBe(302);
+    expect(response.headers.get("Location")).toBe(
+      "https://example.test/oauth/callback",
+    );
+    expect(response.headers.getSetCookie()).toEqual([
+      "__Host-oauth-consent-0123456789abcdef=opaque; Path=/; Secure; HttpOnly",
+    ]);
+    expect(oauth).toHaveBeenCalledTimes(1);
+    const forwarded = oauth.mock.calls[0][0];
+    expect(forwarded.url).toBe(resource + "/oauth/authorize?client_id=test");
+    expect(Object.fromEntries(forwarded.headers)).toEqual({
+      cookie: "session=synthetic",
+      "sec-fetch-site": "cross-site",
+    });
+    expect(
+      (
+        await call(staged, path, {
+          method: "POST",
+          headers: {
+            "Sec-Fetch-Site": "cross-site",
+            Origin: "https://example.test",
+          },
+        })
+      ).status,
+    ).toBe(403);
+    expect((await call(staged, resourcePath + "/oauth/register")).status).toBe(
+      404,
+    );
+    expect(oauth).toHaveBeenCalledTimes(1);
+    expect(discover).not.toHaveBeenCalled();
+  });
+
   it("does not change OpenRouter metadata or route a discovery credential into OpenRouter", async () => {
     const { config, authorize, discover } = bindings();
     for (const profile of [STAGING_LOGIN, PRODUCTION_LOGIN]) {
