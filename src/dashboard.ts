@@ -13,6 +13,7 @@ import {
 export const dashboardHtml = (
   selfService = false,
   speechAccess = true,
+  production = false,
 ) => `<!doctype html>
 <html lang="en" data-product="mcp">
 <head>${headTags("Vocs MCP Hub")}<script src="${SHELL_SCRIPT}" defer></script><script src="/app.js" defer></script></head>
@@ -28,7 +29,7 @@ export const dashboardHtml = (
 <a href="#try">${icon.wave()}Speech</a>
 <a href="#review">${icon.list()}Requests</a>
 <a class="mcp-nav-access" href="#access">${icon.shield()}Client access</a>
-<div class="v-sidenav-foot"><div class="v-me"><span class="v-avatar" aria-hidden="true">V</span><div><div class="v-me-name">Vocs account</div><div class="v-me-role">${selfService ? "Private dashboard" : "Invite only"}</div></div></div></div>
+<div class="v-sidenav-foot"><div class="v-me"><span class="v-avatar" aria-hidden="true">V</span><div><div class="v-me-name">Vocs account</div><div class="v-me-role">${selfService ? "Private dashboard" : production ? "Access managed by Hub" : "Invite only"}</div></div></div></div>
 </nav>
 <main class="v-app-main mcp-anchor" id="main">
 <div class="v-page-head mcp-page-head"><div><p class="v-eyebrow v-eyebrow-sm">Your keys. Your control.</p><h1 class="v-display-m">One home for your AI capabilities.</h1><p class="v-text">OpenRouter is the first connection. Private by design, with spending controls and temporary audio.</p></div></div>

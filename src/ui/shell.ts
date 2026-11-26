@@ -130,12 +130,14 @@ export interface FocusPage {
   /** Quiet row below the card. */
   foot?: string;
   wide?: boolean;
-  selfService?: boolean;
+  /** Static copy in the top bar. Staging and preview keep the invitation note. */
+  accessNote?: string;
 }
 
-export const accessLabel = (selfService = false) =>
-  selfService ? "Vocs account required" : "Private by invitation";
+export const invitationNote = "Private by invitation";
+export const hubAccessNote = (selfService = false) =>
+  selfService ? "Vocs account required" : "Hub access required";
 
 /** Focus shell: brand and access note, aura stage, one centred card. */
 export const focusPage = (page: FocusPage) =>
-  `<!doctype html><html lang="en" data-product="mcp"><head>${headTags(page.title)}${page.head ?? ""}</head><body class="v-root"><header class="v-topbar"><div class="v-wrap v-topbar-inner">${page.plainBrand ? brandMark : brandLink}<div class="v-topbar-actions"><span class="v-focus-note">${icon.lock()}${accessLabel(page.selfService)}</span></div></div></header><main class="v-stage" id="main">${auraSoft}<div class="v-stage-col${page.wide ? " v-stage-col-wide" : ""}"><div class="v-card v-panel-card">${page.card}</div>${page.foot ? `<div class="v-stage-foot">${page.foot}</div>` : ""}</div></main></body></html>`;
+  `<!doctype html><html lang="en" data-product="mcp"><head>${headTags(page.title)}${page.head ?? ""}</head><body class="v-root"><header class="v-topbar"><div class="v-wrap v-topbar-inner">${page.plainBrand ? brandMark : brandLink}<div class="v-topbar-actions"><span class="v-focus-note">${icon.lock()}${page.accessNote ?? invitationNote}</span></div></div></header><main class="v-stage" id="main">${auraSoft}<div class="v-stage-col${page.wide ? " v-stage-col-wide" : ""}"><div class="v-card v-panel-card">${page.card}</div>${page.foot ? `<div class="v-stage-foot">${page.foot}</div>` : ""}</div></main></body></html>`;

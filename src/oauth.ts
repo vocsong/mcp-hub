@@ -18,6 +18,7 @@ import {
 } from "./login/worker";
 import { boundedBody, digest } from "./security";
 import { consentHtml, signInRequiredHtml } from "./oauth-ui";
+import { hubAccessNote } from "./ui/shell";
 import { Fault, type Identity } from "./types";
 import {
   accountPermissionSource,
@@ -389,7 +390,11 @@ export async function handleOAuth(
       const session = await readLoginSession(req, db, env);
       // A session about to lapse cannot see consent through to the code exchange.
       if (!session || session.expires_at < Date.now() + 60000) {
-        const page = new Response(signInRequiredHtml(selfService !== "off"), {
+        const accessNote =
+          profile.name === "production"
+            ? hubAccessNote(selfService !== "off")
+            : undefined;
+        const page = new Response(signInRequiredHtml(accessNote), {
           status: 401,
           headers: {
             ...safeHeaders,
