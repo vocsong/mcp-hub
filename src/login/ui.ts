@@ -1,6 +1,12 @@
 import type { LoginProfile } from "./profile";
 // Explicit .ts specifiers: scripts/check-login-ui.mjs loads this module with Node.
-import { accessLabel, focusPage, icon, requester } from "../ui/shell.ts";
+import {
+  focusPage,
+  hubAccessNote,
+  icon,
+  invitationNote,
+  requester,
+} from "../ui/shell.ts";
 import { rewrite } from "../ui/rewrite.ts";
 /** Vocs UI focus shell. The <h1> stays attribute-free; the status region is always present. */
 const shell = (
@@ -8,18 +14,22 @@ const shell = (
   who: string,
   lead: string,
   actions: string,
-  before = "",
-  after = "",
-  selfService = false,
+  before: string,
+  after: string,
+  accessNote: string,
 ) =>
   focusPage({
-    selfService,
+    accessNote,
     title: `${title} · MCP Hub`,
     head: '<script src="/login/ui.js" defer></script>',
     card: `${requester(who, "MCP Hub")}<div class="mcp-focus-title"><h1>${title}</h1>${lead}</div>${before}<div class="mcp-actions">${actions}<p id="status" class="mcp-status" role="status" aria-live="polite"></p></div>${after}`,
-    foot: `<a href="/">← Back to MCP Hub</a><span>${accessLabel(selfService)}</span>`,
+    foot: `<a href="/">← Back to MCP Hub</a><span>${accessNote}</span>`,
   });
-export const loginHtml = (failed: boolean, selfService = false) =>
+export const loginHtml = (
+  failed: boolean,
+  selfService = false,
+  accessNote: string = hubAccessNote(selfService),
+) =>
   shell(
     "Sign in to MCP Hub",
     "Signing in to",
@@ -29,11 +39,14 @@ export const loginHtml = (failed: boolean, selfService = false) =>
       ? `<div class="v-note v-note-danger">${icon.alert()}<span>The sign-in could not finish. Start again from here.</span></div>`
       : "",
     `<p class="mcp-hint">If Vocs Login asks you to sign in, finish there, return here, and start again.</p><div class="v-note">${icon.lock()}<span>Only your stable Vocs account identifier is shared. ${selfService ? "New verified accounts can open their own Hub dashboard. Signing in does not authorize MCP clients or paid requests." : "Signing in does not grant dashboard or tool access; an operator controls those permissions."}</span></div>`,
-    selfService,
+    accessNote,
   );
 const gatedAccountNote =
   "If your account has dashboard access, manage your OpenRouter connection, limits, requests and clients there. Signing in alone authorizes no client and no paid request.";
-const accountPage = (selfService = false) =>
+const accountPage = (
+  selfService = false,
+  accessNote: string = hubAccessNote(selfService),
+) =>
   shell(
     "Your MCP Hub account",
     "Your account on",
@@ -41,7 +54,7 @@ const accountPage = (selfService = false) =>
     '<a class="v-btn v-btn-primary v-btn-lg v-btn-block" href="/dashboard">Open your dashboard <span class="v-arrow" aria-hidden="true">→</span></a><button id="logout" class="v-btn v-btn-secondary v-btn-block" disabled>Sign out of MCP Hub</button><a class="v-btn v-btn-ghost" href="/login">Sign in again</a>',
     `<div class="v-note">${icon.info()}<span>${selfService ? "Use your dashboard to view your Hub access and manage your OpenRouter connection when available. If dashboard access is restricted, contact the Hub operator. Signing in alone authorizes no client and no paid request." : gatedAccountNote}</span></div>`,
     '<p class="mcp-hint">This product session lasts up to 30 minutes. Signing out here does not sign you out of Vocs Login.</p>',
-    selfService,
+    accessNote,
   );
 export const accountHtml = accountPage();
 export const loginScript = `const status=document.querySelector('#status');let busy=false;let generation=0;let starting=false;let navigation=0;
@@ -69,9 +82,11 @@ export function loginHtmlForProfile(
   failed: boolean,
   profile: LoginProfile,
   selfService = false,
+  accessNote?: string,
 ): string {
-  if (profile.name === "production") return loginHtml(failed, selfService);
-  const html = loginHtml(failed);
+  if (profile.name === "production")
+    return loginHtml(failed, selfService, accessNote);
+  const html = loginHtml(failed, false, invitationNote);
   // Guarded: each staging edit must match, so production copy can never leak into staging.
   return rewrite(html, [
     ["Sign in to MCP Hub", "Sign in to MCP Hub staging", "all"],
@@ -93,9 +108,11 @@ export function loginHtmlForProfile(
 export function accountHtmlForProfile(
   profile: LoginProfile,
   selfService = false,
+  accessNote?: string,
 ): string {
-  if (profile.name === "production") return accountPage(selfService);
-  return rewrite(accountHtml, [
+  if (profile.name === "production")
+    return accountPage(selfService, accessNote);
+  return rewrite(accountPage(false, invitationNote), [
     ["Your MCP Hub account", "Your staging MCP Hub account", "all"],
     [
       '<a class="v-btn v-btn-primary v-btn-lg v-btn-block" href="/dashboard">Open your dashboard <span class="v-arrow" aria-hidden="true">→</span></a>',

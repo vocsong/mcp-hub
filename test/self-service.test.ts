@@ -195,9 +195,7 @@ it("is off by default, keeps existing manual grants, and never backfills old den
     const cookie = await signIn(subject, run);
     expect((await run("/dashboard", withCookie(cookie))).status).toBe(403);
     expect(await census(subject)).toEqual([]);
-    expect(await (await run("/login")).text()).toContain(
-      "Private by invitation",
-    );
+    expect(await (await run("/login")).text()).toContain("Hub access required");
   }
   const run = at(byok);
   for (const subject of ["existing-revoked", "flag-unset"]) {
@@ -376,6 +374,58 @@ async function toolResult(response: Response) {
   ).result;
 }
 
+it.each([
+  ["off", "Hub access required", "Access managed by Hub"],
+  ["dashboard", "Vocs account required", "Private dashboard"],
+  ["byok", "Vocs account required", "Private dashboard"],
+])(
+  "labels production auth views when self-service is %s",
+  async (mode, note, role) => {
+    const run = at({ HUB_SELF_SERVICE_MODE: mode });
+    const expectNote = (html: string) => {
+      expect(html).toContain(`</svg>${note}</span>`);
+      expect(html).toContain(`<span>${note}</span>`);
+      expect(html).not.toMatch(/Private by invitation|Invite only/);
+    };
+    for (const [path, status] of [
+      ["/login", 200],
+      ["/login/error", 200],
+      ["/account", 200],
+      ["/oauth/authorize?client_id=x", 401],
+      ["/api/oauth/grants", 401],
+    ] as const) {
+      const response = await run(path);
+      expect(response.status, path).toBe(status);
+      const html = await response.text();
+      expectNote(html);
+      if (mode === "off" && path === "/login")
+        expect(html).toContain(
+          "Signing in does not grant dashboard or tool access; an operator controls those permissions.",
+        );
+    }
+    if (mode === "off") {
+      const ungranted = await signIn("copy-without-grant", run);
+      const denied = await run("/dashboard", withCookie(ungranted));
+      expect(denied.status).toBe(403);
+      expect(await denied.json()).toEqual({ error: "insufficient_scope" });
+    }
+    const manual = await signIn("existing-manual", run);
+    for (const path of ["/", "/dashboard"]) {
+      const page = await run(path, withCookie(manual));
+      expect(page.status, path).toBe(200);
+      const html = await page.text();
+      expect(html).toContain('<div class="v-me-name">Vocs account</div>');
+      expect(html).toContain(`<div class="v-me-role">${role}</div>`);
+      expect(html).not.toContain("Invite only");
+    }
+    const pending = await consent(run, manual, await register(run), [
+      "models:read",
+    ]);
+    expect(pending.status).toBe(200);
+    expectNote(pending.html);
+  },
+);
+
 it("opens only dashboard/catalog and consented models in the first stage; mode and realm fail closed", async () => {
   const run = at(dashboard);
   const alice = await signIn("dashboard-only", run);
@@ -494,6 +544,10 @@ it("never enrolls via the preview, other identity realms or the staging/controll
     (await mock("/api/connections", withCookie(previewCookie))).status,
   ).toBe(403);
   expect(await census("retired-preview-first")).toEqual([]);
+  expect(await (await mock("/")).text()).toContain("Public design preview");
+  for (const path of ["/login", "/login/error", "/account"]) {
+    expect(await (await mock(path)).text()).toContain("Private by invitation");
+  }
   const stageEnv: StagingEnv & typeof byok = {
     ...byok,
     LOGIN_DB: db,
@@ -527,9 +581,15 @@ it("never enrolls via the preview, other identity realms or the staging/controll
       .status,
   ).toBe(403);
   expect((await stage("/vocs-code", withCookie(cookie))).status).toBe(404);
-  expect(await (await stage("/login")).text()).toContain(
-    "Private by invitation",
-  );
+  for (const path of [
+    "/",
+    "/login",
+    "/login/error",
+    "/account",
+    "/oauth/authorize?client_id=x",
+  ]) {
+    expect(await (await stage(path)).text()).toContain("Private by invitation");
+  }
   expect((await at(byok)("/api/connections", withCookie(cookie))).status).toBe(
     401,
   );

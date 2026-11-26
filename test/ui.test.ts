@@ -133,7 +133,6 @@ describe("Vocs UI pages", () => {
         '<main class="v-stage" id="main"><div class="v-aura v-aura-soft"',
       );
       expect(page, name).toContain('<div class="v-card v-panel-card">');
-      expect(page, name).toContain("Private by invitation");
       expect(page, name).not.toContain("v-switcher");
       expect(page, name).not.toContain("v-nav");
       expect(page, name).toMatch(/<h1>[^<]+<\/h1>/);
@@ -179,6 +178,7 @@ describe("Vocs UI pages", () => {
     );
     expect(verified).not.toContain("loopback");
     expect(verified).toContain("This staging service lists models only.");
+    expect(verified).toContain("Private by invitation");
   });
 });
 

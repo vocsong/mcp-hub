@@ -5,6 +5,7 @@ import {
   loginScriptForProfile,
 } from "./ui";
 import { uiCss } from "../ui/assets";
+import { invitationNote } from "../ui/shell";
 import {
   PRODUCTION_LOGIN,
   selectLoginProfile,
@@ -432,6 +433,7 @@ export async function handleLogin(
   request: Request,
   env: LoginEnv,
   allowSelfService = false,
+  accessNote = invitationNote,
 ): Promise<Response | null> {
   const url = new URL(request.url);
   if (!paths.has(url.pathname)) return null;
@@ -471,9 +473,10 @@ export async function handleLogin(
               url.pathname === "/login/error",
               profile,
               selfService,
+              accessNote,
             )
           : url.pathname === "/account"
-            ? accountHtmlForProfile(profile, selfService)
+            ? accountHtmlForProfile(profile, selfService, accessNote)
             : null;
       if (page)
         return response(page, 200, {

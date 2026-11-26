@@ -16,6 +16,7 @@ import { Tenant, speechSchema } from "./tenant";
 import { dashboardHtml, script } from "./dashboard";
 import { selfServiceMode, type SelfServiceMode } from "./self-service";
 import { serveUiAsset, uiCss } from "./ui/assets";
+import { hubAccessNote } from "./ui/shell";
 import { isVocsCodePath } from "./vocs-code";
 import {
   Fault,
@@ -200,7 +201,11 @@ async function handleAuthenticated(
         ? uiCss
         : path === "/app.js"
           ? script
-          : dashboardHtml(mode !== "off", speechAccess),
+          : dashboardHtml(
+              mode !== "off",
+              speechAccess,
+              env.APP_MODE === "production",
+            ),
       {
         headers: {
           ...responseHeaders,
@@ -294,7 +299,14 @@ const worker = {
       const ui = serveUiAsset(req);
       if (ui) return ui;
       const mode = selfServiceMode(env);
-      const login = await handleLogin(req, env, mode !== "off");
+      const login = await handleLogin(
+        req,
+        env,
+        mode !== "off",
+        env.APP_MODE === "production"
+          ? hubAccessNote(mode !== "off")
+          : undefined,
+      );
       if (login) return login;
       const catalog = await handleAccountCatalog(req, env, mode);
       if (catalog) return catalog;
