@@ -19,6 +19,11 @@ import {
 import { boundedBody, digest } from "./security";
 import { consentHtml, signInRequiredHtml } from "./oauth-ui";
 import { Fault, type Identity } from "./types";
+import {
+  accountPermissionSource,
+  readAccountPermissions,
+  type SelfServiceMode,
+} from "./self-service";
 export interface OAuthEnv extends LoginEnv {
   APP_MODE?: string;
   CAPABILITY_AUTH_ENABLED?: string;
@@ -79,26 +84,27 @@ function scopeCheck(auth: AuthRequest, resource: string, allowed: string[]) {
     throw new Fault("invalid_scope");
 }
 // These predicates are repeated inside writes, not merely checked before them.
-/** A code-stage grant: its source session is live and every scope is still granted.
- * Binds `now` (session expiry) then `now + 5000` (authentication clock skew). */
-const current = `EXISTS (SELECT 1 FROM hub_login_session s JOIN hub_login_principal p ON p.issuer=s.issuer AND p.subject=s.subject
- WHERE s.token_hash=hub_oauth_grant.session_hash AND s.issuer=hub_oauth_grant.issuer AND s.subject=hub_oauth_grant.subject
- AND p.disabled_at IS NULL AND s.expires_at > ? AND s.authenticated_at <= ?)
- AND NOT EXISTS (SELECT 1 FROM json_each(hub_oauth_grant.scopes) x WHERE NOT EXISTS
- (SELECT 1 FROM hub_login_permission p WHERE p.issuer=hub_oauth_grant.issuer AND p.subject=hub_oauth_grant.subject AND p.permission=x.value))`;
-/** A connection is usable while unrevoked and unexpired, its principal is enabled and the
- * principal still holds every scope it carries. Binds one `now`. */
-const live = (c: string) => `${c}.revoked_at IS NULL AND ${c}.expires_at > ?
- AND EXISTS (SELECT 1 FROM hub_login_principal p WHERE p.issuer=${c}.issuer AND p.subject=${c}.subject AND p.disabled_at IS NULL)
- AND NOT EXISTS (SELECT 1 FROM json_each(${c}.scopes) x WHERE NOT EXISTS
- (SELECT 1 FROM hub_login_permission g WHERE g.issuer=${c}.issuer AND g.subject=${c}.subject AND g.permission=x.value))`;
+// Alias and scope expressions are SQL literals supplied by this module, not requests.
+function grantGuards(mode: SelfServiceMode) {
+  const source = accountPermissionSource(mode);
+  const holds = (owner: string, scopes: string) =>
+    `NOT EXISTS (SELECT 1 FROM json_each(${scopes}) x WHERE NOT EXISTS
+    (SELECT 1 FROM ${source} g WHERE g.issuer=${owner}.issuer AND g.subject=${owner}.subject AND g.permission=x.value))`;
+  // A code-stage grant also depends on its source session. Binds now, then now + 5000.
+  const current = `EXISTS (SELECT 1 FROM hub_login_session s JOIN hub_login_principal p ON p.issuer=s.issuer AND p.subject=s.subject
+   WHERE s.token_hash=hub_oauth_grant.session_hash AND s.issuer=hub_oauth_grant.issuer AND s.subject=hub_oauth_grant.subject
+   AND p.disabled_at IS NULL AND s.expires_at > ? AND s.authenticated_at <= ?)
+   AND ${holds("hub_oauth_grant", "hub_oauth_grant.scopes")}`;
+  // Lasting connections no longer depend on the browser session. Binds one now.
+  const live = (c: string) => `${c}.revoked_at IS NULL AND ${c}.expires_at > ?
+   AND EXISTS (SELECT 1 FROM hub_login_principal p WHERE p.issuer=${c}.issuer AND p.subject=${c}.subject AND p.disabled_at IS NULL)
+   AND ${holds(c, `${c}.scopes`)}`;
+  return { holds, current, live };
+}
 type Guard = {
   id: string;
   issuer: string;
   subject: string;
-  client_id: string;
-  client_name: string | null;
-  resource: string;
   scopes: string;
   expires_at: number;
 };
@@ -110,7 +116,9 @@ function publicCodeClient(grantTypes: unknown): boolean {
   return (
     Array.isArray(grantTypes) &&
     grantTypes.includes("authorization_code") &&
-    grantTypes.every((g) => g === "authorization_code" || g === "refresh_token") &&
+    grantTypes.every(
+      (g) => g === "authorization_code" || g === "refresh_token",
+    ) &&
     new Set(grantTypes).size === grantTypes.length
   );
 }
@@ -119,6 +127,7 @@ export async function handleOAuth(
   env: OAuthEnv,
   ctx: ExecutionContext,
   authorizedHandler: (who: Identity) => Promise<Response>,
+  mode: SelfServiceMode = "off",
 ): Promise<Response | null> {
   const url = new URL(req.url),
     path = url.pathname;
@@ -135,6 +144,8 @@ export async function handleOAuth(
     if (!profile) throw new Fault("oauth_not_configured", 503);
     const origin = profile.origin;
     const allowed = capabilityScopes(profile);
+    const selfService = profile.name === "production" ? mode : "off";
+    const { holds, current, live } = grantGuards(selfService);
     if (
       !env.LOGIN_DB ||
       !env.OAUTH_KV ||
@@ -215,26 +226,35 @@ export async function handleOAuth(
             .prepare(
               `UPDATE hub_oauth_grant SET exchanged=1 WHERE id=? AND client_id=? AND resource=? AND issuer=? AND exchanged=0 AND revoked_at IS NULL AND expires_at>=? AND ${current} RETURNING *`,
             )
-            .bind(bridge, o.clientId, resource, profile.issuer, now, now, now + 5000)
+            .bind(
+              bridge,
+              o.clientId,
+              resource,
+              profile.issuer,
+              now,
+              now,
+              now + 5000,
+            )
             .first<Guard>();
           if (!row || !(await owned(row))) throw unavailable();
-          // The lasting connection carries the grant's scopes; it outlives the browser session.
+          // The connection outlives the session. Recheck when inserting so revocation
+          // or logout while checking ownership cannot turn a code into a usable grant.
+          const createdAt = Date.now();
           const created = await db
             .prepare(
               `INSERT INTO hub_oauth_connection(id,issuer,subject,client_id,client_name,resource,scopes,created_at,expires_at,last_used_at)
-             VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING RETURNING id`,
+               SELECT id,issuer,subject,client_id,client_name,resource,scopes,?,?,? FROM hub_oauth_grant
+               WHERE id=? AND exchanged=1 AND revoked_at IS NULL AND expires_at>=? AND ${current}
+               ON CONFLICT(id) DO NOTHING RETURNING id`,
             )
             .bind(
+              createdAt,
+              createdAt + CONNECTION_TTL * 1000,
+              createdAt,
               row.id,
-              row.issuer,
-              row.subject,
-              row.client_id,
-              row.client_name ?? null,
-              resource,
-              row.scopes,
-              now,
-              now + CONNECTION_TTL * 1000,
-              now,
+              createdAt,
+              createdAt,
+              createdAt + 5000,
             )
             .first();
           if (!created) throw unavailable();
@@ -258,7 +278,10 @@ export async function handleOAuth(
           return {
             accessTokenTTL: Math.max(
               1,
-              Math.min(ACCESS_TOKEN_TTL, Math.floor((row.expires_at - now) / 1000)),
+              Math.min(
+                ACCESS_TOKEN_TTL,
+                Math.floor((row.expires_at - now) / 1000),
+              ),
             ),
             accessTokenScope: o.requestedScope,
           };
@@ -366,7 +389,7 @@ export async function handleOAuth(
       const session = await readLoginSession(req, db, env);
       // A session about to lapse cannot see consent through to the code exchange.
       if (!session || session.expires_at < Date.now() + 60000) {
-        const page = new Response(signInRequiredHtml(), {
+        const page = new Response(signInRequiredHtml(selfService !== "off"), {
           status: 401,
           headers: {
             ...safeHeaders,
@@ -432,18 +455,11 @@ export async function handleOAuth(
         expiry = Math.min(session.expires_at, now + CODE_WINDOW_MS);
       if (session.authenticated_at > now + 5000)
         throw new Fault("fresh_authentication_required", 401);
-      const grants = (
-        await db
-          .prepare(
-            "SELECT permission FROM hub_login_permission WHERE issuer=? AND subject=?",
-          )
-          .bind(session.issuer, session.subject)
-          .all<{ permission: string }>()
-      ).results.map((x) => x.permission);
+      const { grants } = await readAccountPermissions(db, selfService, session);
       if (req.method === "GET") {
         const auth = await api.parseAuthRequest(req);
         scopeCheck(auth, resource, allowed);
-        if (auth.scope.some((s) => !grants.includes(s)))
+        if (auth.scope.some((s) => !grants.has(s)))
           throw new Fault("invalid_scope", 403);
         const description = await api.describeConsent(auth);
         await db
@@ -499,6 +515,7 @@ export async function handleOAuth(
             handle: transaction.handle,
             scopes: auth.scope,
             staging: profile.name === "staging",
+            selfService: selfService !== "off",
           }),
           { headers: h },
         );
@@ -537,7 +554,7 @@ export async function handleOAuth(
         selected.some(
           (s) =>
             !allowed.includes(s) ||
-            !grants.includes(s) ||
+            !grants.has(s) ||
             !JSON.parse(binding.requested).includes(s),
         )
       )
@@ -549,8 +566,10 @@ export async function handleOAuth(
       const id = crypto.randomUUID();
       // Display only: the dashboard names the connection with the client's registered name.
       const clientName =
-        (await api.lookupClient(approved.request.clientId))?.clientName?.slice(0, 120) ||
-        null;
+        (await api.lookupClient(approved.request.clientId))?.clientName?.slice(
+          0,
+          120,
+        ) || null;
       // Atomically require the exact source session, current principal and every selected grant.
       const inserted = await db
         .prepare(
@@ -558,8 +577,7 @@ export async function handleOAuth(
  SELECT ?,s.token_hash,s.issuer,s.subject,?,?,?,?,?,0,NULL,?
  FROM hub_login_session s JOIN hub_login_principal p ON p.issuer=s.issuer AND p.subject=s.subject
  WHERE s.token_hash=? AND s.issuer=? AND s.subject=? AND p.disabled_at IS NULL AND s.expires_at>?
- AND s.authenticated_at<=? AND NOT EXISTS (SELECT 1 FROM json_each(?) x
- WHERE NOT EXISTS (SELECT 1 FROM hub_login_permission g WHERE g.issuer=s.issuer AND g.subject=s.subject AND g.permission=x.value)) RETURNING id`,
+ AND s.authenticated_at<=? AND ${holds("s", "?")} RETURNING id`,
         )
         .bind(
           id,
@@ -683,7 +701,11 @@ export async function handleOAuth(
           : ACCESS_TOKEN_TTL;
       // Record before returning: a token the Hub never recorded never validates, and a
       // connection revoked while the library worked records nothing.
-      const record = (token: string, kind: "access" | "refresh", expires: number) =>
+      const record = (
+        token: string,
+        kind: "access" | "refresh",
+        expires: number,
+      ) =>
         db
           .prepare(
             `INSERT INTO hub_oauth_credential(token_hash,connection_id,client_id,kind,expires_at)

@@ -75,7 +75,7 @@ const item = (
 ) =>
   `<a class="v-switcher-item" data-p="${p}" href="${href}"${current ? ' aria-current="true"' : ""}><span class="v-glyph">${glyph}</span><span><span class="v-switcher-name">${name}</span><span class="v-switcher-desc">${desc}</span></span></a>`;
 
-/** Product switcher. Public items only: Millie is private and never listed here. */
+/** Product switcher. Public items only. */
 export const switcher =
   `<details class="v-switcher"><summary class="v-icon-btn" aria-label="Vocs products">${dots}</summary><div class="v-switcher-panel"><p class="v-switcher-head">Vocs</p>` +
   item(
@@ -130,8 +130,12 @@ export interface FocusPage {
   /** Quiet row below the card. */
   foot?: string;
   wide?: boolean;
+  selfService?: boolean;
 }
 
-/** Focus shell: brand + "Private by invitation", aura stage, one centred card. */
+export const accessLabel = (selfService = false) =>
+  selfService ? "Vocs account required" : "Private by invitation";
+
+/** Focus shell: brand and access note, aura stage, one centred card. */
 export const focusPage = (page: FocusPage) =>
-  `<!doctype html><html lang="en" data-product="mcp"><head>${headTags(page.title)}${page.head ?? ""}</head><body class="v-root"><header class="v-topbar"><div class="v-wrap v-topbar-inner">${page.plainBrand ? brandMark : brandLink}<div class="v-topbar-actions"><span class="v-focus-note">${icon.lock()}Private by invitation</span></div></div></header><main class="v-stage" id="main">${auraSoft}<div class="v-stage-col${page.wide ? " v-stage-col-wide" : ""}"><div class="v-card v-panel-card">${page.card}</div>${page.foot ? `<div class="v-stage-foot">${page.foot}</div>` : ""}</div></main></body></html>`;
+  `<!doctype html><html lang="en" data-product="mcp"><head>${headTags(page.title)}${page.head ?? ""}</head><body class="v-root"><header class="v-topbar"><div class="v-wrap v-topbar-inner">${page.plainBrand ? brandMark : brandLink}<div class="v-topbar-actions"><span class="v-focus-note">${icon.lock()}${accessLabel(page.selfService)}</span></div></div></header><main class="v-stage" id="main">${auraSoft}<div class="v-stage-col${page.wide ? " v-stage-col-wide" : ""}"><div class="v-card v-panel-card">${page.card}</div>${page.foot ? `<div class="v-stage-foot">${page.foot}</div>` : ""}</div></main></body></html>`;

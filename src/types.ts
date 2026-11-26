@@ -7,6 +7,7 @@ export interface Env extends LoginEnv {
   PUBLIC_ORIGIN: string;
   LIVE_PROVIDER: string;
   CAPABILITY_AUTH_ENABLED?: string;
+  HUB_SELF_SERVICE_MODE?: string;
   OAUTH_ENABLED?: string;
   NATIVE_CATALOG_ENABLED?: string;
   NATIVE_CATALOG_CLIENT_SECRET?: string;
@@ -18,7 +19,13 @@ export interface Env extends LoginEnv {
   AUTH_JWKS_URL?: string;
   INVITED_SUBJECTS?: string;
 }
-export type Identity = { tenant: string; scopes: string[]; dashboard: boolean };
+export type Identity = {
+  tenant: string;
+  scopes: string[];
+  dashboard: boolean;
+  /** Dashboard access without an operator dashboard grant. */
+  selfServiceDashboard?: true;
+};
 export type Speech = {
   text: string;
   voice: "en_paul_neutral";

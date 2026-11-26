@@ -22,14 +22,18 @@ binding, authorization is `"unavailable"` and the authorization server is null. 
 source subject, cookies, provider keys and access tokens are not returned.
 Responses are `no-store`; clients must not use cached catalog data as permission.
 
-`accountScopes` is the account ceiling, **not an app/device grant**. Effective
-access must intersect the current account permissions, the resource-specific
-OAuth grant, workspace/session policy, and provider readiness. A listed resource
-may lack a key or be disabled for execution. Login alone does not grant tool use.
+`accountScopes` is the user's Hub connection ceiling, **not an app/device grant or authority
+at OpenRouter**. Effective access intersects current Hub permissions, the resource-specific
+OAuth grant, workspace/session policy, and provider readiness. `catalog:read` permits only
+reading this snapshot. A listed resource may lack a key or be disabled for execution. The
+upstream authority for speech is the tenant's own connected provider key, not any catalog or
+OAuth token.
 
 ## Native desktop boundary
 
-The default endpoint remains browser-only. Vocs Code must not scrape cookies,
+The default endpoint remains browser-only. With the [self-service rollout](SELF-SERVICE.md)
+active on the full production Hub, the catalog can reflect its account scopes. A native token
+still cannot enroll a principal or authorize a dashboard or tool request. Vocs Code must not scrape cookies,
 reuse a browser session token, embed a desktop client secret, or send an
 OpenRouter API key to its renderer or harness subprocesses. The existing MCP
 OAuth flow authorizes only its exact resource; that token must not be replayed
@@ -45,6 +49,7 @@ the catalog.
 ## Next implementation gates
 
 Status on 2026-11-24:
+
 - Gates 1 and 2 are done: the `vocs-code` and `vocs-code-device` clients, and the `catalog:read` audience.
 - Gate 4 is done for Hub connections (rotating refresh with D1 revocation, [PRODUCTION.md](PRODUCTION.md#authorization-model)) and on staging for desktop sign-in.
 - Gates 3 and 6 are being delivered in Vocs Code as an explicit per-connection Connect.

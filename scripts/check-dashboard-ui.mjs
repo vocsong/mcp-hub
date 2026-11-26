@@ -147,6 +147,30 @@ async function issue(h) {
   assert.equal(h.calls.length, 3);
 }
 {
+  // After step-down, the dashboard cannot start BYOK, but the owner can remove a saved key.
+  const lowered = status({
+    providerSetup: false,
+    speechAccess: false,
+    keyConnected: true,
+    clientAccess: false,
+  });
+  const h = await start(lowered);
+  for (const id of ["save-key", "save-policy", "approval", "prepare"])
+    assert.ok(h.elements[id].disabled, id);
+  assert.equal(h.elements.disconnect.disabled, false);
+  submit(h, "keys");
+  submit(h, "policy");
+  submit(h, "speech");
+  await tick();
+  assert.equal(h.calls.length, 1);
+  h.elements.disconnect.onclick();
+  assert.equal(h.calls[1].url, "/api/key");
+  assert.equal(h.calls[1].init.method, "DELETE");
+  await settle(h, { connected: false });
+  await settle(h, { ...lowered, keyConnected: false });
+  assert.equal(h.elements.disconnect.disabled, true);
+}
+{
   const h = await start();
   h.elements.text.value = "😀".repeat(501);
   submit(h, "speech");

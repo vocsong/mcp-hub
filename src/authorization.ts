@@ -17,6 +17,7 @@ import {
 } from "./login/worker";
 import { Fault, type Identity } from "./types";
 import { boundedBody, digest } from "./security";
+import { readAccountPermissions, type SelfServiceMode } from "./self-service";
 export interface CapabilityEnv extends LoginEnv, NativeCatalogEnv {
   APP_MODE?: string;
   CAPABILITY_AUTH_ENABLED?: string;
@@ -59,7 +60,11 @@ function configured(
   // Always primary: a fresh request must observe logout/suspension/grant removal.
   return { db: env.LOGIN_DB.withSession("first-primary"), origin, profile };
 }
-async function browser(req: Request, env: CapabilityEnv) {
+async function browser(
+  req: Request,
+  env: CapabilityEnv,
+  mode: SelfServiceMode = "off",
+) {
   const context = configured(req, env);
   if (
     req.headers.has("Authorization") ||
@@ -68,16 +73,14 @@ async function browser(req: Request, env: CapabilityEnv) {
     throw new Fault("invalid_identity", 401);
   const session = await readLoginSession(req, context.db, env);
   if (!session) throw new Fault("authentication_required", 401);
-  const permissions = await context.db
-    .prepare(
-      "SELECT permission FROM hub_login_permission WHERE issuer = ? AND subject = ?",
-    )
-    .bind(session.issuer, session.subject)
-    .all<{ permission: string }>();
-  const grants = permissions.results.map((row) => row.permission);
-  if (!grants.includes("dashboard:manage"))
+  const { grants, operatorDashboard } = await readAccountPermissions(
+    context.db,
+    mode,
+    session,
+  );
+  if (!grants.has("dashboard:manage"))
     throw new Fault("insufficient_scope", 403);
-  return { ...context, session, grants };
+  return { ...context, session, grants, operatorDashboard };
 }
 /** Read-only account discovery with separate browser and opt-in native bearer
  * authentication. Never a token exchange; native apps must not copy cookies. Every
@@ -86,6 +89,7 @@ async function browser(req: Request, env: CapabilityEnv) {
 export async function handleAccountCatalog(
   req: Request,
   env: CapabilityEnv,
+  mode: SelfServiceMode = "off",
 ): Promise<Response | null> {
   const url = new URL(req.url);
   const metadataPath = "/.well-known/oauth-protected-resource/api/connections";
@@ -110,32 +114,24 @@ export async function handleAccountCatalog(
     }
     let context: {
       session: { issuer: string; subject: string };
-      grants: string[];
+      grants: Set<string>;
       profile: LoginProfile;
     };
     if (req.headers.has("Authorization")) {
       const base = configured(req, env);
       const principal = await readNativeCatalogPrincipal(req, env);
-      const rows = await base.db
-        .prepare(
-          `SELECT g.permission FROM hub_login_permission g
-        JOIN hub_login_principal p ON p.issuer = g.issuer AND p.subject = g.subject
-        WHERE g.issuer = ? AND g.subject = ? AND p.disabled_at IS NULL`,
-        )
-        .bind(principal.issuer, principal.subject)
-        .all<{ permission: string }>();
-      const grants = rows.results.map((row) => row.permission);
-      if (!grants.includes("dashboard:manage"))
+      const { grants } = await readAccountPermissions(base.db, mode, principal);
+      if (!grants.has("dashboard:manage"))
         throw new Fault("insufficient_scope", 403);
       context = {
         ...base,
         grants,
         session: principal,
       };
-    } else context = await browser(req, env);
+    } else context = await browser(req, env, mode);
     const { session, grants, profile } = context;
     const scopes = capabilityScopes(profile).filter((scope) =>
-      grants.includes(scope),
+      grants.has(scope),
     );
     const oauthAvailable = env.OAUTH_ENABLED === "true" && !!env.OAUTH_KV;
     return json({
@@ -183,6 +179,7 @@ export async function handleAccountCatalog(
 export async function readProductIdentity(
   req: Request,
   env: CapabilityEnv,
+  mode: SelfServiceMode = "off",
 ): Promise<Identity | null> {
   if (
     !capabilityAuthEnabled(env) ||
@@ -192,8 +189,13 @@ export async function readProductIdentity(
   )
     return null;
   const path = new URL(req.url).pathname;
-  if (path === "/openrouter") throw new Fault("authentication_required", 401);
-  const { session, grants, profile } = await browser(req, env);
+  if (path === "/openrouter" || path.startsWith("/openrouter/"))
+    throw new Fault("authentication_required", 401);
+  const { session, grants, profile, operatorDashboard } = await browser(
+    req,
+    env,
+    mode,
+  );
   const allowed = capabilityScopes(profile);
   // Mutations need the live product session (30 minutes, within 8 hours of the Vocs Login
   // sign-in) plus the exact-Origin and intent-header checks of the dashboard API. Vocs Login
@@ -208,10 +210,12 @@ export async function readProductIdentity(
     session.authenticated_at > Date.now() + 5000
   )
     throw new Fault("fresh_authentication_required", 401);
+  const scopes = allowed.filter((s) => grants.has(s));
   return {
     tenant: await digest(session.issuer + "\0" + session.subject),
-    scopes: grants.filter((s) => allowed.includes(s)),
+    scopes,
     dashboard: true,
+    ...(!operatorDashboard ? { selfServiceDashboard: true as const } : {}),
   };
 }
 /** Only manually issued bearer credentials; cookies cannot substitute for a token. */

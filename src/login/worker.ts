@@ -1,4 +1,4 @@
-/** First-party Vocs identity handoff. Not OIDC, MCP OAuth, or a capability grant. */
+/** First-party Vocs identity handoff. Not OIDC or MCP OAuth. */
 import {
   loginHtmlForProfile,
   accountHtmlForProfile,
@@ -15,7 +15,9 @@ export interface LoginEnv extends LoginProfileEnv {
   PRODUCT_LOGIN_ENABLED?: string;
   LOGIN_DB?: D1Database;
   /** Workers rate limiting: a per-caller sign-in start budget, counted at the edge. */
-  LOGIN_START_LIMIT?: { limit(options: { key: string }): Promise<{ success: boolean }> };
+  LOGIN_START_LIMIT?: {
+    limit(options: { key: string }): Promise<{ success: boolean }>;
+  };
 }
 export const VOCS_ISSUER = PRODUCTION_LOGIN.issuer;
 export const PRODUCT_CLIENT = PRODUCTION_LOGIN.clientId;
@@ -69,13 +71,17 @@ const random = () => base64url(crypto.getRandomValues(new Uint8Array(32)));
 function returnTarget(value: string, profile?: LoginProfile["name"]): boolean {
   return (
     (value.startsWith("/oauth/authorize?") ||
-      (profile === "staging" && value.startsWith("/vocs-code/oauth/authorize?"))) &&
+      (profile === "staging" &&
+        value.startsWith("/vocs-code/oauth/authorize?"))) &&
     value.length <= 2048 &&
     !/[\s\\]/.test(value)
   );
 }
 /** Cookie that sends a completed sign-in back to `target`, or null if it is not resumable. */
-export function returnCookie(target: string, profile?: LoginProfile["name"]): string | null {
+export function returnCookie(
+  target: string,
+  profile?: LoginProfile["name"],
+): string | null {
   return returnTarget(target, profile)
     ? cookie(
         RETURN_COOKIE,
@@ -84,12 +90,16 @@ export function returnCookie(target: string, profile?: LoginProfile["name"]): st
       )
     : null;
 }
-function readReturn(request: Request, profile: LoginProfile["name"]): string | null {
+function readReturn(
+  request: Request,
+  profile: LoginProfile["name"],
+): string | null {
   const values = (request.headers.get("Cookie") || "")
     .split(";")
     .map((part) => part.trim())
     .filter((part) => part.startsWith(RETURN_COOKIE + "="));
-  const raw = values.length === 1 ? values[0].slice(RETURN_COOKIE.length + 1) : "";
+  const raw =
+    values.length === 1 ? values[0].slice(RETURN_COOKIE.length + 1) : "";
   if (!/^[A-Za-z0-9_-]{1,2800}$/.test(raw)) return null;
   try {
     const bytes = Uint8Array.from(
@@ -185,7 +195,9 @@ async function start(
   // of the address and counted by Cloudflare at the edge. The Hub stores no IP or user agent.
   if (limiter) {
     const caller = request.headers.get("CF-Connecting-IP") ?? "unknown";
-    const { success } = await limiter.limit({ key: await hashLoginToken("login-start." + caller) });
+    const { success } = await limiter.limit({
+      key: await hashLoginToken("login-start." + caller),
+    });
     if (!success) return json({ error: "try_later" }, 429);
   }
   // A single bounded, anonymous counter still protects database growth.
@@ -245,6 +257,7 @@ async function callback(
   request: Request,
   db: D1Database,
   profile: LoginProfile,
+  selfService: boolean,
 ): Promise<Response> {
   const failed = () => {
     const result = redirect("/login/error");
@@ -332,17 +345,32 @@ async function callback(
     );
     const token = random();
     const previous = readCookie(request, SESSION_COOKIE);
+    const [stateHash, browserHash, tokenHash, previousHash] = await Promise.all(
+      [
+        hashLoginToken(params.get("state")!),
+        hashLoginToken(browser),
+        hashLoginToken(token),
+        previous ? hashLoginToken(previous) : "",
+      ],
+    );
+    const finishedAt = Date.now();
+    if (expires <= finishedAt) return failed();
+    // The same batch creates the new principal (and its one-time grant rows) and
+    // the session. A cancelled flow or an existing principal cannot seed grants.
     const results = await db.batch([
       db
         .prepare(
-          "INSERT INTO hub_login_principal(issuer, subject) SELECT ?, ? WHERE EXISTS (SELECT 1 FROM hub_login_transaction WHERE state_hash = ? AND browser_hash = ? AND claimed = 1 AND expires_at > ?) ON CONFLICT DO NOTHING",
+          `INSERT INTO hub_login_principal(issuer, subject${selfService ? ", self_service" : ""})
+          SELECT ?, ?${selfService ? ", 1" : ""} WHERE EXISTS
+          (SELECT 1 FROM hub_login_transaction WHERE state_hash = ? AND browser_hash = ? AND claimed = 1 AND expires_at > ?)
+          ON CONFLICT DO NOTHING`,
         )
         .bind(
           profile.issuer,
           value.subject,
-          await hashLoginToken(params.get("state")!),
-          await hashLoginToken(browser),
-          Date.now(),
+          stateHash,
+          browserHash,
+          finishedAt,
         ),
       db
         .prepare(
@@ -351,40 +379,34 @@ async function callback(
         AND EXISTS (SELECT 1 FROM hub_login_transaction WHERE state_hash = ? AND browser_hash = ? AND claimed = 1 AND expires_at > ?)`,
         )
         .bind(
-          await hashLoginToken(token),
-          await hashLoginToken(browser),
+          tokenHash,
+          browserHash,
           authenticated,
           expires,
           profile.issuer,
           value.subject,
-          await hashLoginToken(params.get("state")!),
-          await hashLoginToken(browser),
-          Date.now(),
+          stateHash,
+          browserHash,
+          finishedAt,
         ),
       db
         .prepare(
           "DELETE FROM hub_login_transaction WHERE state_hash = ? AND browser_hash = ?",
         )
-        .bind(
-          await hashLoginToken(params.get("state")!),
-          await hashLoginToken(browser),
-        ),
+        .bind(stateHash, browserHash),
       db
         .prepare(
           "DELETE FROM hub_login_session WHERE token_hash = ? AND issuer = ? AND EXISTS (SELECT 1 FROM hub_login_session WHERE token_hash = ?)",
         )
-        .bind(
-          previous ? await hashLoginToken(previous) : "",
-          profile.issuer,
-          await hashLoginToken(token),
-        ),
+        .bind(previousHash, profile.issuer, tokenHash),
     ]);
     if (results[1].meta.changes !== 1) return failed();
     // An MCP client's authorization that sent the browser here resumes; otherwise the account.
     const resume = readReturn(request, profile.name);
     const result = redirect(resume ?? "/account");
     result.headers.append("Set-Cookie", cookie(STATE_COOKIE, "", 0));
-    if (resume) result.headers.append("Set-Cookie", cookie(RETURN_COOKIE, "", 0));
+    if (resume)
+      result.headers.append("Set-Cookie", cookie(RETURN_COOKIE, "", 0));
     result.headers.append(
       "Set-Cookie",
       cookie(SESSION_COOKIE, token, Math.floor((expires - now) / 1000)),
@@ -409,6 +431,7 @@ const paths = new Set([
 export async function handleLogin(
   request: Request,
   env: LoginEnv,
+  allowSelfService = false,
 ): Promise<Response | null> {
   const url = new URL(request.url);
   if (!paths.has(url.pathname)) return null;
@@ -416,6 +439,7 @@ export async function handleLogin(
   if (env.PRODUCT_LOGIN_ENABLED !== "true" || !env.LOGIN_DB || !profile)
     return json({ error: "product_login_not_enabled" }, 503);
   const productOrigin = profile.origin;
+  const selfService = allowSelfService && profile === PRODUCTION_LOGIN;
   if (url.origin !== productOrigin || request.url.length > 2048)
     return json({ error: "invalid_request" }, 400);
   if (
@@ -428,7 +452,7 @@ export async function handleLogin(
   try {
     if (request.method === "GET") {
       if (url.pathname === "/login/callback")
-        return callback(request, env.LOGIN_DB, profile);
+        return callback(request, env.LOGIN_DB, profile, selfService);
       if (url.pathname === "/login/session") {
         const active = await readLoginSession(request, env.LOGIN_DB, env);
         return active
@@ -443,9 +467,13 @@ export async function handleLogin(
       }
       const page =
         url.pathname === "/login" || url.pathname === "/login/error"
-          ? loginHtmlForProfile(url.pathname === "/login/error", profile)
+          ? loginHtmlForProfile(
+              url.pathname === "/login/error",
+              profile,
+              selfService,
+            )
           : url.pathname === "/account"
-            ? accountHtmlForProfile(profile)
+            ? accountHtmlForProfile(profile, selfService)
             : null;
       if (page)
         return response(page, 200, {
