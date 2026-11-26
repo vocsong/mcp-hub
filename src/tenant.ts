@@ -68,7 +68,10 @@ export class Tenant extends DurableObject<Env> {
   /** In-memory only: a passed live price check admits dispatch for an hour. */
   private priceCheckedUntil = 0;
   private async livePriceGate() {
-    if (this.env.LIVE_PROVIDER !== "enabled" || Date.now() < this.priceCheckedUntil)
+    if (
+      this.env.LIVE_PROVIDER !== "enabled" ||
+      Date.now() < this.priceCheckedUntil
+    )
       return;
     await verifyLivePrice();
     this.priceCheckedUntil = Date.now() + 3_600_000;
@@ -157,13 +160,14 @@ export class Tenant extends DurableObject<Env> {
       this.env.LIVE_PROVIDER !== "enabled"
     )
       throw new Fault("live_provider_disabled", 503);
-    // Before anything is reserved: an unreadable or too-high live price admits nothing.
-    await this.livePriceGate();
     const hash = await requestDigest(
       JSON.stringify({ text: input.text, voice: input.voice, model: MODEL }),
       tenant,
       this.env,
     );
+    // A keyless account cannot trigger upstream pricing traffic. Dispatch still
+    // requires both a current key and a passing price check inside the transaction.
+    if (this.get("key")) await this.livePriceGate();
     const now = Date.now(),
       key = "job:" + input.requestId;
     // No await inside read/modify/write: SQL mutation plus reservation is atomic.

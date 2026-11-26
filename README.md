@@ -1,8 +1,8 @@
 # Vocs MCP Hub
 
-An invite-only Cloudflare MCP hub, live at `https://mcp.vocs.io`. Members sign in with Vocs Login, connect their own OpenRouter key, set their limits, and connect MCP clients over OAuth to `https://mcp.vocs.io/openrouter`. The tools are `openrouter_models` and `openrouter_speech` (Voxtral Mini TTS). Speech runs on the member's own key. It sits behind a live price gate, the member's daily budget and, by default, per-request approval on the dashboard. A separate [models-only staging service](https://vocs-mcp-staging.vocs.workers.dev) uses the staging Vocs Login and never executes speech.
+A Cloudflare MCP hub, live at `https://mcp.vocs.io`. Members sign in with Vocs Login, connect their own OpenRouter key, set their limits, and connect MCP clients over OAuth to `https://mcp.vocs.io/openrouter`. The tools are `openrouter_models` and `openrouter_speech` (Voxtral Mini TTS). Speech runs on the member's own key. It sits behind a live price gate, the member's daily budget and, by default, per-request approval on the dashboard. A separate [models-only staging service](https://vocs-mcp-staging.vocs.workers.dev) uses the staging Vocs Login and never executes speech.
 
-[Production](docs/PRODUCTION.md) has the authorization model, resources, operator tasks, deploy and rollback, and the deploy record.
+Production access is still operator-granted by default. The [self-service rollout](docs/SELF-SERVICE.md) describes the disabled-by-default path for new verified Vocs Login accounts. [Production](docs/PRODUCTION.md) has the resources, operator tasks, and deploy record.
 
 ## Status
 
@@ -57,7 +57,7 @@ Only explicitly scoped identities may invoke capabilities. MCP clients cannot ap
 
 ## Safe assumptions
 
-- Invite-only identities, one tenant Durable Object per issuer + subject.
+- One tenant Durable Object per verified issuer + subject. Account access does not grant any client access.
 - $1/day local reservation budget, $0.10 per admitted call, approval on every request.
 - Audio accessible for 24 hours by default, configurable 1–24 hours; immediate manual deletion.
 - Text never persisted. Request fingerprints are tenant-bound HMACs and hidden from dashboard output.

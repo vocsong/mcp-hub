@@ -1,6 +1,7 @@
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { readProductIdentity, readClientIdentity } from "./authorization";
 import { Fault, type Env, type Identity } from "./types";
+import type { SelfServiceMode } from "./self-service";
 export async function digest(text: string) {
   return Array.from(
     new Uint8Array(
@@ -9,7 +10,11 @@ export async function digest(text: string) {
     (v) => v.toString(16).padStart(2, "0"),
   ).join("");
 }
-export async function identity(req: Request, env: Env): Promise<Identity> {
+export async function identity(
+  req: Request,
+  env: Env,
+  mode: SelfServiceMode = "off",
+): Promise<Identity> {
   const url = new URL(req.url);
   if (url.origin !== env.PUBLIC_ORIGIN) throw new Fault("invalid_host", 403);
   const origin = req.headers.get("origin");
@@ -29,7 +34,7 @@ export async function identity(req: Request, env: Env): Promise<Identity> {
   if (env.CAPABILITY_AUTH_ENABLED === "true") {
     const who =
       (await readClientIdentity(req, env)) ??
-      (await readProductIdentity(req, env));
+      (await readProductIdentity(req, env, mode));
     if (!who) throw new Fault("authentication_required", 401);
     return who;
   }

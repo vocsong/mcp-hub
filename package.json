@@ -1,7 +1,7 @@
 {
   "name": "@vocs/mcp-hub",
   "version": "0.1.0",
-  "description": "Private invite-only Cloudflare MCP capability hub",
+  "description": "Vocs MCP Hub with scoped account access and OpenRouter BYOK",
   "directories": {
     "doc": "docs",
     "test": "test"

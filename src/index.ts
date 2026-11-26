@@ -13,7 +13,8 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import { z, ZodError } from "zod";
 import { identity, boundedBody } from "./security";
 import { Tenant, speechSchema } from "./tenant";
-import { dashboard, script } from "./dashboard";
+import { dashboardHtml, script } from "./dashboard";
+import { selfServiceMode, type SelfServiceMode } from "./self-service";
 import { serveUiAsset, uiCss } from "./ui/assets";
 import { isVocsCodePath } from "./vocs-code";
 import {
@@ -61,6 +62,7 @@ async function handleAuthenticated(
   req: Request,
   env: Env,
   who: Identity,
+  mode: SelfServiceMode = "off",
 ): Promise<Response> {
   const url = new URL(req.url);
   const path = url.pathname;
@@ -187,12 +189,18 @@ async function handleAuthenticated(
     return result;
   }
   if (!who.dashboard) throw new Fault("dashboard_scope_required", 403);
+  const speechAccess = who.scopes.includes("speech:write");
+  const providerSetup = !who.selfServiceDashboard || speechAccess;
   if (
     req.method === "GET" &&
     ["/", "/dashboard", "/app.css", "/app.js"].includes(path)
   )
     return new Response(
-      path === "/app.css" ? uiCss : path === "/app.js" ? script : dashboard,
+      path === "/app.css"
+        ? uiCss
+        : path === "/app.js"
+          ? script
+          : dashboardHtml(mode !== "off", speechAccess),
       {
         headers: {
           ...responseHeaders,
@@ -208,8 +216,13 @@ async function handleAuthenticated(
   if (path === "/api/status" && req.method === "GET")
     return json({
       ...(await tenant.status()),
-      clientAccess: capabilityAuthEnabled(env) && env.OAUTH_ENABLED !== "true",
-      oauthAccess: capabilityAuthEnabled(env) && env.OAUTH_ENABLED === "true",
+      providerSetup,
+      speechAccess,
+      clientAccess:
+        capabilityAuthEnabled(env) &&
+        env.OAUTH_ENABLED !== "true" &&
+        !who.selfServiceDashboard,
+      oauthAccess: oauthEnabled(env) && !!env.OAUTH_KV,
       oauthResource:
         env.OAUTH_ENABLED === "true"
           ? env.PUBLIC_ORIGIN + "/openrouter"
@@ -227,13 +240,16 @@ async function handleAuthenticated(
         "application/json"
     )
       throw new Fault("invalid_request", 400);
-    if (
-      ["/api/speech", "/api/approve"].includes(path) &&
-      !who.scopes.includes("speech:write")
-    )
+    if (["/api/speech", "/api/approve"].includes(path) && !speechAccess)
       throw new Fault("insufficient_scope", 403);
     if (req.headers.get("X-Vocs-Intent") !== "dashboard")
       throw new Fault("intent_header_required", 403);
+    if (
+      !providerSetup &&
+      req.method === "POST" &&
+      ["/api/key", "/api/policy"].includes(path)
+    )
+      throw new Fault("insufficient_scope", 403);
     const value =
       req.method === "POST"
         ? JSON.parse(new TextDecoder().decode(await boundedBody(req)))
@@ -277,14 +293,19 @@ const worker = {
       // Shared Vocs UI stylesheet, fonts and favicon: static, public, GET/HEAD only.
       const ui = serveUiAsset(req);
       if (ui) return ui;
-      const login = await handleLogin(req, env);
+      const mode = selfServiceMode(env);
+      const login = await handleLogin(req, env, mode !== "off");
       if (login) return login;
-      const catalog = await handleAccountCatalog(req, env);
+      const catalog = await handleAccountCatalog(req, env, mode);
       if (catalog) return catalog;
       if (env.OAUTH_ENABLED === "true") {
         if (!ctx) throw new Fault("oauth_context_required", 503);
-        const oauth = await handleOAuth(req, env, ctx, (who) =>
-          handleAuthenticated(req, env, who),
+        const oauth = await handleOAuth(
+          req,
+          env,
+          ctx,
+          (who) => handleAuthenticated(req, env, who),
+          mode,
         );
         if (oauth) return oauth;
       }
@@ -304,8 +325,8 @@ const worker = {
           oauth: oauthEnabled(env),
           liveProvider: env.LIVE_PROVIDER === "enabled",
         });
-      const who = await identity(req, env);
-      return await handleAuthenticated(req, env, who);
+      const who = await identity(req, env, mode);
+      return await handleAuthenticated(req, env, who, mode);
     } catch (e) {
       e = rpcFault(e);
       // A signed-out (or lapsed) browser opening the dashboard goes to sign in, not to JSON.

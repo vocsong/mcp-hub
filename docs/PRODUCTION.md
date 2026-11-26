@@ -19,13 +19,15 @@ before. The name stayed so the custom domain and the secrets stay attached.
    dashboard. Tools are `openrouter_models` and `openrouter_speech` (Voxtral Mini TTS,
    `en_paul_neutral`, at most 2,000 UTF-8 bytes).
 
-An account sees and uses only what an operator granted it in `hub_login_permission`.
+By default, accounts see and use only what an operator granted in `hub_login_permission`.
+The separate [self-service rollout](SELF-SERVICE.md) is off in checked-in configuration.
 
 ## Authorization model
 
-- **Account permissions** are rows in `hub_login_permission` (`dashboard:manage`, `models:read`,
-  `speech:write`, `audio:read`). No HTTP endpoint writes them. Every request reads them from the
-  D1 primary.
+- **Account permissions** include operator rows in `hub_login_permission` (`dashboard:manage`,
+  `models:read`, `speech:write`, `audio:read`). No HTTP endpoint writes operator grants.
+  With self-service enabled, only the first verified Hub sign-in of a new principal can seed
+  separate self-service rows. Authorization rechecks current grants and suspension in D1.
 - **OAuth for MCP clients** uses `@cloudflare/workers-oauth-provider`. It accepts public clients
   only, through dynamic registration or a client ID metadata document. It requires S256 PKCE and
   an exact `resource`, and supports the `authorization_code` and `refresh_token` grants.
@@ -36,9 +38,9 @@ An account sees and uses only what an operator granted it in `hub_login_permissi
   - Access tokens last 15 minutes. Refresh tokens rotate on every use. The library keeps the
     previous one valid until the new one is first used, so a lost response can be retried.
   - A connection ends 30 days after the code exchange, however often it is refreshed.
-- **D1 is the authority.** Every access-token use and every refresh rechecks four things on the
-  primary: the connection is not revoked or expired, the principal is enabled, the principal
-  still holds every scope, and the token is one the Hub recorded (`hub_oauth_credential`).
+- **D1 is the authority.** Access and refresh both recheck that the connection is not revoked
+  or expired, the principal is enabled, and the principal still holds every scope. Access also
+  requires a token the Hub recorded in `hub_oauth_credential`.
   - Revoking on the dashboard, or with RFC 7009 using either the access or the refresh token,
     takes effect on the next request.
   - So do disabling the principal or removing a permission. Stale KV records cannot bring a
@@ -61,15 +63,15 @@ An account sees and uses only what an operator granted it in `hub_login_permissi
 
 ## Resources
 
-| Binding | Resource | Notes |
-| --- | --- | --- |
-| `LOGIN_DB` | D1 `vocs-mcp-login` (`e83b678d-…`) | migrations `migrations/login` 0001–0004 |
-| `OAUTH_KV` | KV `vocs-mcp-oauth` (`62e5460e97774c89b98b62f5c64b7a81`) | library grant/token records |
-| `TENANTS` | Durable Object `Tenant` (SQLite, migration `v1`) | per-account key, policy, jobs, usage |
-| `AUDIO` | R2 `vocs-mcp-private-audio` | private: no r2.dev URL, no custom domain. Lifecycle `expire-audio` deletes after 2 days, behind the Tenant alarm's retention delete |
-| `LOGIN_START_LIMIT` | rate limit namespace 4201 | 10 sign-in starts per caller per minute |
-| secret `KEY_ENCRYPTION_KEY` | 32 random bytes, base64 | generated on the operator machine and piped straight to `wrangler secret put`. Never displayed or stored elsewhere. Losing it means every member reconnects their key |
-| secret `NATIVE_CATALOG_CLIENT_SECRET` | `mcp-hub-catalog` introspection secret | the issuer stores only its hash |
+| Binding                               | Resource                                                 | Notes                                                                                                                                                                 |
+| ------------------------------------- | -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LOGIN_DB`                            | D1 `vocs-mcp-login` (`e83b678d-…`)                       | migrations `migrations/login` 0001–0004                                                                                                                               |
+| `OAUTH_KV`                            | KV `vocs-mcp-oauth` (`62e5460e97774c89b98b62f5c64b7a81`) | library grant/token records                                                                                                                                           |
+| `TENANTS`                             | Durable Object `Tenant` (SQLite, migration `v1`)         | per-account key, policy, jobs, usage                                                                                                                                  |
+| `AUDIO`                               | R2 `vocs-mcp-private-audio`                              | private: no r2.dev URL, no custom domain. Lifecycle `expire-audio` deletes after 2 days, behind the Tenant alarm's retention delete                                   |
+| `LOGIN_START_LIMIT`                   | rate limit namespace 4201                                | 10 sign-in starts per caller per minute                                                                                                                               |
+| secret `KEY_ENCRYPTION_KEY`           | 32 random bytes, base64                                  | generated on the operator machine and piped straight to `wrangler secret put`. Never displayed or stored elsewhere. Losing it means every member reconnects their key |
+| secret `NATIVE_CATALOG_CLIENT_SECRET` | `mcp-hub-catalog` introspection secret                   | the issuer stores only its hash                                                                                                                                       |
 
 Observability and logpush are off. `wrangler tail --format json` is the live diagnostic.
 
@@ -83,11 +85,13 @@ wrangler.production.jsonc --command "…"`. Select aggregates. Never print email
   `INSERT INTO hub_login_permission(issuer, subject, permission) VALUES ('https://auth.vocs.io', '<subject>', 'models:read')`
 - **Suspend an account:** `UPDATE hub_login_principal SET disabled_at = <ms> WHERE …`. This ends
   its sessions' use and every connection at the next request.
-- **Revoke every client of an account:**
-  `UPDATE hub_oauth_connection SET revoked_at = <ms> WHERE issuer = … AND subject = … AND revoked_at IS NULL`.
-- **Account deletion queue (Vocs Login):** delete the principal's `hub_login_permission`,
-  `hub_oauth_connection` and `hub_login_principal` rows. Its Tenant Durable Object is addressed by
-  the hash of issuer and subject.
+- **Revoke every client of an account:** in one transaction, set `revoked_at` to the current
+  Unix time in milliseconds on both `hub_oauth_connection` and `hub_oauth_grant`, filtered by
+  exact issuer + subject and `revoked_at IS NULL`. This also ends unredeemed codes. Suspend the
+  principal to prevent new authorizations.
+- **Self-service removal and account deletion:** see [the rollout runbook](SELF-SERVICE.md#operator-controls).
+  For account erasure, the Tenant Durable Object is addressed by the hash of issuer and subject.
+  Do not delete a principal as a way of suspending it.
 
 ## Deploy
 
@@ -109,15 +113,19 @@ wrangler.production.jsonc --command "…"`. Select aggregates. Never print email
   with `live_provider_disabled`, and nothing else changes.
 - **Stop all client access:** set `"OAUTH_ENABLED": "false"` and redeploy. MCP clients get
   `401`; the dashboard and catalog still work.
-- **Data:** `wrangler d1 time-travel restore vocs-mcp-login --bookmark=<bookmark>` returns the
-  database to a recorded point. Do it only together with a matching Worker version.
+- **Self-service only:** set `HUB_SELF_SERVICE_MODE` to `dashboard` (retains models-only scope
+  for self-service) or `off` (manual grants only) and redeploy. This does not revoke stored
+  connections; see [rollback](SELF-SERVICE.md#rollback).
+- **Data:** prefer a Worker/flag rollback. A D1 restore can resurrect old grants and remove
+  suspension/revocation records. Do not restore a historical authorization database without
+  a matching Worker version and an explicit plan to keep access off and reconcile revocations.
 - The pre-Hub browser mock (version `f955bc0b`, `src/preview-login.ts`) has no `Tenant` class. Do
   not roll back to it unless you have confirmed Cloudflare accepts a version without the class;
   the switches above are the supported way down.
 
 ## Deploy record
 
-| Date (UTC) | Version | From | Change | Rollback |
-| --- | --- | --- | --- | --- |
-| 2026-11-24 | `788285e9` | main `06f8d01` | First real Hub: OAuth with lasting connections, live speech, dashboard; migrations 0002–0004; KV `vocs-mcp-oauth`, R2 `vocs-mcp-private-audio` (2-day lifecycle), DO `Tenant`, secret `KEY_ENCRYPTION_KEY` (its `secret put` produced mock version `11a4449b`). Owner granted `speech:write` and `audio:read`. `check:production` passed; live DCR returned 201 | kill switches above; mock `11a4449b`; D1 bookmark `000005c6-00000000-0000512d-21e255d1c68be6a99c07bff4f2234156` |
-| 2026-11-24 | staging `d3eac376` | main `06f8d01` | Same code on `vocs-mcp-staging`; migration 0004 on `vocs-mcp-staging-login` | `34e6d3dc`; D1 bookmark `000004ae-00000000-0000512d-341c5249eec1a02d94df59809537445f` |
+| Date (UTC) | Version            | From           | Change                                                                                                                                                                                                                                                                                                                                                          | Rollback                                                                                                        |
+| ---------- | ------------------ | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| 2026-11-24 | `788285e9`         | main `06f8d01` | First real Hub: OAuth with lasting connections, live speech, dashboard; migrations 0002–0004; KV `vocs-mcp-oauth`, R2 `vocs-mcp-private-audio` (2-day lifecycle), DO `Tenant`, secret `KEY_ENCRYPTION_KEY` (its `secret put` produced mock version `11a4449b`). Owner granted `speech:write` and `audio:read`. `check:production` passed; live DCR returned 201 | kill switches above; mock `11a4449b`; D1 bookmark `000005c6-00000000-0000512d-21e255d1c68be6a99c07bff4f2234156` |
+| 2026-11-24 | staging `d3eac376` | main `06f8d01` | Same code on `vocs-mcp-staging`; migration 0004 on `vocs-mcp-staging-login`                                                                                                                                                                                                                                                                                     | `34e6d3dc`; D1 bookmark `000004ae-00000000-0000512d-341c5249eec1a02d94df59809537445f`                           |
